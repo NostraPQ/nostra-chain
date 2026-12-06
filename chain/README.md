@@ -1,0 +1,272 @@
+# Nostra's blockchain (test version)
+
+A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
+
+This is for testing. Testnet N are worth nothing, and nobody outside the team has checked the code.
+
+## Mine on the testnet
+
+On a Mac or Linux, install it with one line. It checks for Node.js 22 or later, downloads the release, checks its SHA-256 and puts it in `~/nostra`:
+
+```bash
+curl -fsSL https://nostra.sh/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://nostra.sh/install.ps1 | iex
+```
+
+Then open a new terminal, make a wallet and start mining:
+
+```bash
+nostra wallet new
+```
+
+```bash
+nostra mine
+```
+
+`nostra mine` mines to your wallet. `nostra mine 0x…` mines to any address. It joins the testnet through `nostra.sh:4300`, mines with all cores but one, and shows the live screen. Ctrl+C stops it, and the next start continues from where it stopped. If it stops because of an error, it starts again by itself after 10 seconds.
+
+| Command | What it does |
+|---|---|
+| `nostra mine [0x…]` | Mines to the address, or to your wallet. Any option below can follow, like `--threads 4` |
+| `nostra node` | Runs a full node that helps the network, without mining. Add `--public` so other nodes can connect |
+| `nostra wallet new` | Makes a wallet. Also `receive`, `balance`, `send`, `history`, `restore` and `export-backup` (see below) |
+| `nostra watch` | The live screen of a node that's already running |
+| `nostra version` | The installed version |
+
+The chain is kept in `~/nostra/data` and the wallet in `~/nostra/wallet.json`, so an update never touches them. Running the install line again updates it.
+
+## The wallet
+
+The wallet is a file locked with your password. The keys inside never leave this computer, and the only secret it ever shows is your 24 backup words, when you ask for them. It is the same file and the same 24 words as the Nostra wallet app, so a wallet made here opens there, and the other way round.
+
+| Command | What it does |
+|---|---|
+| `nostra wallet new` | Makes a wallet: a password of at least 16 characters, then it offers to show the 24 words to write down |
+| `nostra wallet address` | Your address |
+| `nostra wallet receive [amount]` | Your address with a QR code. With an amount, the code holds a payment link (`nostra:0x…?amount=1.5`) |
+| `nostra wallet balance` | The balance, what can be spent now, payments waiting and blocks mined |
+| `nostra wallet send <address> <amount>` | Shows the payment, the fee and what's left, and sends only after you say yes. The address can be a payment link |
+| `nostra wallet history` | Payments in and out, newest first. `--all` for every one the node lists |
+| `nostra wallet restore` | Brings a wallet back from its 24 words. Any case, and the first four letters of each word, are fine |
+| `nostra wallet export-backup [file]` | Saves a copy of the locked wallet file, after checking the password opens it |
+| `nostra wallet export-backup --words` | Shows the 24 words, on a screen of its own that's cleared afterwards |
+| `nostra wallet change-keys` | New keys for the same address. They come from the same 24 words, so the file doesn't change |
+
+Every key the wallet will ever use comes from the 24 words, so they bring back the address, its N and every key change. Anyone with them can spend your N: write them on paper and never type them into a website. In a script, `send --yes` sends without asking, and the password can come from `NOSTRA_PASSWORD`.
+
+A wallet file from before 0.3.1 still works for everything except the 24 words, which it doesn't have.
+
+## Run a node
+
+A node that doesn't mine still helps the network grow: it keeps a full copy of the chain, checks every block and payment, and passes them on. It needs no wallet:
+
+```bash
+nostra node --public
+```
+
+`--public` lets nodes on other computers connect to yours. Open port 4300 (TCP) in your router or firewall so they can reach it. Without `--public`, your node only connects out. The live screen shows peers, height, whether it's synced, the blocks it has passed on, and uptime. The API stays on this computer either way.
+
+Without the installer, from this folder, the same is `node start.js --mine <address>` and `node wallet.js new`.
+
+## Try it on your own computer: three nodes, two wallets, one payment
+
+This uses the `local` practice network, which aims for a block every 5 seconds and never talks to other computers. Run every command from the `chain` folder.
+
+**1. Make two wallets.** Each one asks for a password of at least 16 characters.
+
+```bash
+node wallet.js new --file ana.json --network local
+```
+
+```bash
+node wallet.js new --file ben.json --network local
+```
+
+**2. Start three nodes,** each in its own terminal window. The first one mines, and Ana gets the rewards.
+
+```bash
+node start.js --network local --port 4301 --api 4311 --mine $(node wallet.js address --file ana.json)
+```
+
+```bash
+node start.js --network local --port 4302 --api 4312 --peer 4301
+```
+
+```bash
+node start.js --network local --port 4303 --api 4313 --peer 4302
+```
+
+**3. Wait for 20 blocks.** A mining reward can be spent after 20 blocks, which takes less than a minute at first. Check Ana's balance in a fourth window:
+
+```bash
+node wallet.js balance --file ana.json --api 4311 --network local
+```
+
+**4. Pay Ben** through the third node. The payment travels to the node that mines.
+
+```bash
+node wallet.js send $(node wallet.js address --file ben.json) 2.5 --file ana.json --api 4313 --network local
+```
+
+**5. Check Ben's balance** after the next block:
+
+```bash
+node wallet.js balance --file ben.json --api 4312 --network local
+```
+
+**6. Change Ana's keys.** Her address and N stay the same, and the old keys stop working once the change is in a block. The new keys come from the same 24 words, so the wallet file doesn't change.
+
+```bash
+node wallet.js change-keys --file ana.json --api 4311 --network local
+```
+
+Press Ctrl+C in each window to stop. Blocks are saved in `data/local-<port>`, so a node continues where it stopped. To start over, stop every node and delete `data/`.
+
+## The live mining screen
+
+A node started with `--mine` in a terminal draws a live screen: the Nostra mark, hashrate with a graph of the last 30
+minutes, height, peers, difficulty, whether it is synced or its mining is paused, the expected time to this node's
+next block at its share of the network, payments waiting, N earned and spendable, the next reward to unlock, a
+block being mined, the newest blocks sliding into the chain, and a log with the time of every block and event. Ctrl+C
+stops the node. With `--plain`, under systemd, or piped into a file, it prints plain log lines instead.
+
+Blocks are marked **★ this node** when this node mined them, and **same address** when another node mining to the same
+address did. The panel counts both. (This node's own count starts again when the node restarts.)
+
+`watch.js` shows the same screen for a node that's already running, such as a service or one in another window. It
+only reads the node's API, so you can start and stop it at any time (Ctrl+C) without touching the node. Piped into a
+file, or with `--plain`, it prints one plain line for each block and event.
+
+```bash
+node watch.js                 # the node whose API is on port 4310
+node watch.js --api 4311      # another port
+```
+
+`--address 0x…` shows the N that address mined, for a node older than 0.2.0-rc.2, which doesn't say which
+address it mines to. `--frame 80` prints one screen, 80 columns wide, and stops. Colour follows the terminal
+(`NO_COLOR=1` turns it off).
+
+## Run a faucet
+
+A faucet gives free testnet N to anyone who asks. It has its own wallet, filled by mining. The node asks for the wallet's password when it starts.
+
+```bash
+node wallet.js new --file faucet.json
+```
+
+```bash
+node start.js --faucet faucet.json --mine $(node wallet.js address --file faucet.json)
+```
+
+The mining can also happen on another computer, as long as the rewards go to the faucet's address. Each request gives 2 N. An address can ask once a day, and a visitor three times. IP addresses are never saved: they're scrambled with a random key, kept in memory for about a day, and forgotten when the node stops.
+
+Behind a web server, such as Caddy, the faucet reads the visitor from the `X-Forwarded-For` header. Without that header, everyone shares the same three requests a day.
+
+## Options
+
+| Command | Option | What it does | Normally |
+|---|---|---|---|
+| `start.js` | `--network` | `testnet` aims for a block every 60 seconds. `local` aims for 5, starts faster and is only for this computer | `testnet` |
+| | `--port` | Where other nodes connect | 4300 |
+| | `--api` | Where the API answers | 4310 |
+| | `--peer` | Another node: a port on this computer, or an address like `node.example.org:4300`. Can be used more than once | `nostra.sh:4300` on the testnet |
+| | `--public` | Lets nodes on other computers connect. Messages between nodes aren't encrypted | off |
+| | `--reserve` | The IP address of a known node: it always gets a place and is never pushed out. Can be used more than once. Nodes given with `--peer` by IP address get one too | none |
+| | `--mine` | Mines, and sends the rewards to this address | off |
+| | `--threads` | How many threads mine | All cores but one |
+| | `--faucet` | A wallet file whose N are given away | off |
+| | `--site` | A website that may read the API, like `https://nostra.sh` | none |
+| | `--plain` | Log lines instead of the live screen when mining in a terminal | off |
+| | `--folder` | Where blocks are saved | `data/<network>-<port>` |
+| `wallet.js` | `--file` | The wallet file. It's encrypted with your password | `wallet.json` |
+| | `--api` | Which node to use | 4310 |
+| | `--network` | Must be the same as the node's | `testnet` |
+| | `--fee` | The fee, in N | The lowest for the payment's size |
+
+For scripts, the wallet also reads the password from `NOSTRA_PASSWORD`. `NOSTRA_DATA` changes the folder that holds the chain, and `NOSTRA_WALLET` the wallet file (the `nostra` command sets both inside `~/nostra`).
+
+If a node can't start, it says why in plain words: a Node.js older than 22, a port that's already in use, an address that isn't right, or no answer from the seed node. It exits with 1 when it couldn't start and 2 when it stopped because of an error, so a service manager knows when to start it again.
+
+## API
+
+Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100,000,000. Times are seconds since 1970. Errors look like `{ "error": "..." }`. Web pages can read it only from `localhost`, or from the website set with `--site`.
+
+| Request | Answer |
+|---|---|
+| `GET /api/status` | `{ network, genesis, height, tip, difficulty, peers, sync, synced, miningPaused, waiting, relayed, public, minFee, feePerKB, features, mining, uptime }`. `sync` is `{ work, best }`: this node's chain work and the most any peer reports, for the sync bar. `relayed` is `{ in, out }`: blocks downloaded from peers and sent to peers since the start. `public` says whether other computers may connect. `mining` is `{ address, hashrate, average, history, threads, blocks, thisNode, earned, spendable, nextUnlock }` when the node mines, else `null`: `blocks` counts every block paying the address, `thisNode` the ones this node mined since it started, and `history` is the hashrate for each of the last 30 minutes. Blocks in `/api/blocks` this node mined have `thisNode: true`. `minFee` is the lowest fee for a payment with keys. `features` is `{ keyChange, keysOnce }` |
+| `GET /api/blocks?before=<height>&limit=20` | Newest first: `[{ height, id, time, miner, payments, size, difficulty, reward, took }]`, where `payments` is a count and `took` is the seconds since the block before |
+| `GET /api/blocks/:heightOrId` | The same, where `payments` is the list, plus `{ previous, paymentsHash, number }` |
+| `GET /api/payments/:id` | `{ id, kind, from, to, amount, fee, nonce, generation, height, time, confirmations }`. `kind` is `payment` or `keyChange`. `generation` is the key generation that signed it, once it's in a block. `height` and `time` are `null` while it waits |
+| `GET /api/payments?page=1&limit=20` | `{ total, waiting, payments }`, newest first |
+| `GET /api/signed/:id` | `{ payment: "<hex>" }`, exactly as it was signed, so anyone can check both signatures. Short forms also get `keys: { lattice, hash }`, the public keys that signed them |
+| `GET /api/accounts?page=1&limit=20` | `{ total, accounts: [{ address, balance, payments, mined }] }`, biggest balance first |
+| `GET /api/accounts/:address` | `{ address, balance, spendable, nonce, nextNonce, keysStored, generation, keyChangeWaiting, payments, count, mined, balances }`, with the newest 50 payments, and waiting ones first. Once `keysStored` is true, sign the short form |
+| `GET /api/stats` | Mining power, block time, miners and totals for the explorer |
+| `GET /api/charts/day` | Points for the explorer's charts. Also `week` and `all` |
+| `GET /api/search?q=` | Blocks, payments and addresses that match |
+| `POST /api/payments` | Send `{ "payment": "<hex>" }`. Answers `{ id }` |
+| `POST /api/keys` | Send `{ "change": "<hex>" }`, a signed key change. Answers `{ id, generation }` |
+| `GET /api/network` | `{ name, id, prefix, blockTime, mining, reward, fees, signatures, unit, blockSize, features, version }`, written for people |
+| `GET /api/work?miner=<address>` | `{ header, target }` as hex, so a web page can mine one block. Change only the last 8 bytes of the header |
+| `POST /api/work` | Send `{ "header": "<hex>" }`. Answers `{ height, id }`. The node adds the payments itself |
+| `POST /api/faucet` | Send `{ "address": "0x..." }` as `application/json`. Answers `{ id, amount }` |
+
+A visitor can ask for work 120 times a minute, and send it 20 times. Mining hashes the header with `scrypt` (N=4096, r=8, p=1), using the header as both password and salt. The result must be at or below the target.
+
+To make a payment in a web page, use `signPayment` in `payment.js` with the account's `nextNonce`, and add `from: <address>` once `keysStored` is true. For a key change, use `signKeyChange`. Neither needs Node features.
+
+## Payments and key changes
+
+Each starts with a version byte that sets its form and size. Every form has both signatures, and nodes refuse it unless both are valid. The signed message starts with a label and the network's name, so nothing signed for the testnet works anywhere else.
+
+| Version | What | Size |
+|---|---|---|
+| 1 | A payment that carries both public keys. An account's first payment must be this one: it stores the keys on the chain | 13,210 bytes |
+| 2 | A payment that names the address instead. The node checks it against the keys the chain keeps | 11,258 bytes |
+| 3 | A key change: new keys for the same address, signed by both current keys | 13,206 bytes |
+| 4 | A key change that carries the first keys, for an account that never paid | 15,158 bytes |
+
+The lowest fee a node takes is priced by size: 0.0001 N for each 1,000 bytes, rounded up. When blocks are full, the best fee per byte goes first. Every fee goes to the miner.
+
+From the block that holds a key change, anything signed by the old keys is refused. Each key change says which key generation it replaces, and it uses the same counter as payments, so it can't be sent twice. A node takes no other payment from an account while its key change waits.
+
+## Files
+
+| File | What's in it |
+|---|---|
+| `rules.js` | The numbers every node must agree on |
+| `payment.js`, `address.js` | Payments, key changes, their two signatures, and addresses |
+| `block.js`, `difficulty.js` | Blocks and mining difficulty |
+| `chain.js` | Balances, the keys each account uses, and which chain wins |
+| `store.js` | Saving to disk |
+| `queue.js` | Payments waiting for a block |
+| `miner.js`, `miner-thread.js` | Mining |
+| `peers.js` | Nodes talking to each other |
+| `faucet.js`, `faucet-thread.js` | Free testnet N |
+| `work.js` | Mining from a web page |
+| `limits.js` | How often a visitor can ask, without saving who they are |
+| `api.js`, `node.js`, `start.js`, `wallet.js`, `wallet-file.js`, `screen.js`, `watch.js`, `style.js` | The API, the node, the commands and the live screen |
+| `phrase.js`, `words.js`, `vault.js`, `qr.js` | The 24 backup words, the locked wallet file and the QR code, the same as the wallet app's |
+
+Run the tests with `npm test` (about seven minutes). They use ports 4304 to 4306 and 4314 to 4319. Measure a full block with `node measure.js`.
+
+## Versions
+
+Every payment and every block starts with a version number. Blocks are on 1, payments on 1 to 4. Nodes refuse numbers they don't know, so a later version can add things like smart contracts without old nodes misreading them.
+
+## Limits
+
+- With few miners, someone could rent enough computers to rewrite recent blocks.
+- Nodes talk without encryption, and don't find each other by themselves. A node that breaks a rule is banned for a day.
+- A serious break of SHA-256 would hurt this blockchain, like most others.
+- If most miners leave at once, blocks are slow for some hours until the difficulty adjusts.
+- A node keeps every balance and payment record in memory, and reads all its blocks again when it starts.
+- A block on a losing branch waits in memory, not on disk, until its branch wins.
+- Payments waiting for a block are lost if every node that has them stops.
+- A waiting payment can't be cancelled or replaced.
+- Signing isn't protected against someone who can measure the computer closely while it signs.

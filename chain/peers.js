@@ -1,0 +1,435 @@
+// Nodes talking to each other, without encryption. Other computers can only connect if the node is started with --public.
+//
+// A message is: type 1 | length 4 | content. A node first asks for headers, which are small but prove the
+// mining work. It only downloads blocks from a chain with more work than its own, so nobody can fill its
+// disk or memory cheaply. Anyone who breaks these rules is disconnected.
+import { randomBytes } from 'node:crypto';
+import { connect, createServer } from 'node:net';
+import { setImmediate as breathe } from 'node:timers/promises';
+import { blockId, decodeHeader, HEADER_SIZE } from './block.js';
+import { concat, fromHex, fromNumber, toHex, toNumber } from './bytes.js';
+import { MAX_PAYMENT_SIZE } from './payment.js';
+import { home } from './limits.js';
+import { Refused } from './refused.js';
+import { MAX_BLOCK_SIZE } from './rules.js';
+
+export const HOST = '127.0.0.1'; // this computer only
+
+// Another node is a port on this computer, or an address like node.example.org:4300
+export function readPeer(text) {
+  const [, host = HOST, port] = /^(?:([a-z0-9.-]+):)?(\d{1,5})$/i.exec(text) ?? [];
+  if (!port || Number(port) < 1 || Number(port) > 65535) throw new Error('--peer must be a port, or an address like node.example.org:4300.');
+  return { host, port: Number(port) };
+}
+export const TYPES = { hello: 1, getHeaders: 2, headers: 3, getBlock: 4, block: 5, payment: 6, tip: 7 };
+
+const MAX_LOCATOR = 64;
+const MAX_HEADERS = 500; // in one message
+const MAX_PLANNED = 50_000; // blocks to download from one node in one go
+const MAX_UNSENT = 4_000_000; // bytes waiting for a slow node
+const BAN = 24 * 60 * 60 * 1000; // how long a node that broke a rule is shut out, in milliseconds
+const MAX_BANS = 10_000;
+const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
+const PAYMENT_RATE = 20; // payments a second one node may send us, on average
+const PAYMENT_BURST = 200; // ... and at once, enough for a whole queue after hello
+const MAX_STRIKES = 5; // payments with bad signatures before a node is banned
+const ALONE_AFTER = 2 * 60_000; // with no other node for this long, a node no longer counts as caught up
+const CATCH_UP = 10 * 60_000; // ... until it has caught up with the nodes it finds again, or this long after
+const LIMITS = {
+  [TYPES.hello]: 72, // blockchain 32 | work 32 | random number 8
+  [TYPES.getHeaders]: MAX_LOCATOR * 32,
+  [TYPES.headers]: MAX_HEADERS * HEADER_SIZE,
+  [TYPES.getBlock]: 32,
+  [TYPES.block]: MAX_BLOCK_SIZE, // empty means "I don't have it"
+  [TYPES.payment]: MAX_PAYMENT_SIZE,
+  [TYPES.tip]: 32, // how much work our chain has
+};
+
+const cheat = reason => new Refused(reason, { cheat: true });
+const size = (body, wanted) => {
+  if (body.length !== wanted) throw cheat('A message had the wrong size.');
+};
+
+export const encodeMessage = (type, body = new Uint8Array(0)) => concat([type], fromNumber(body.length, 4), body);
+
+// Reads messages one at a time. Memory is only set aside after the length is checked.
+async function* readMessages(socket) {
+  const head = Buffer.alloc(5);
+  let filled = 0;
+  let body = null;
+  for await (const chunk of socket) {
+    for (let at = 0; at < chunk.length;) {
+      if (!body) {
+        const count = chunk.copy(head, filled, at);
+        at += count;
+        filled += count;
+        if (filled < head.length) continue;
+        const length = head.readUInt32BE(1);
+        if (!(length <= LIMITS[head[0]])) throw cheat('A message was too big or had an unknown type.');
+        body = Buffer.alloc(length);
+        filled = 0;
+      }
+      const count = chunk.copy(body, filled, at);
+      at += count;
+      filled += count;
+      if (filled < body.length) continue;
+      yield { type: head[0], body };
+      body = null;
+      filled = 0;
+    }
+  }
+}
+
+// IPv4 addresses can arrive written as IPv6 ("::ffff:1.2.3.4").
+const plain = address => (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address) ? address.slice(7) : address);
+
+// Places for incoming nodes are limited, so idle connections can't take them all:
+// - `reserve`: addresses of known nodes (the other testnet nodes). They always get in, and are never pushed out.
+// - When every place is taken, a newcomer pushes out the node that has gone longest without sending anything useful
+//   (a new header, block or payment), if that is longer than `grace`. A tip announcement alone doesn't count.
+// - When more than half the places are taken, nodes that sent nothing useful for `idle` are dropped.
+export class Peers {
+  constructor({ chain, queue, submit, port, peers = [], log = () => {}, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 32, open = false, maxPerHome = open ? 3 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {} }) {
+    Object.assign(this, { chain, queue, submit, port, log, retry, keepalive, patience, batch, maxInbound, open, maxPerHome, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers });
+    // A node that just started doesn't know what happened while it was off, or whether it was mining alone before:
+    // it counts as caught up only once it has caught up with the nodes it finds.
+    this.chain.alone = true;
+    this.aloneSince = Date.now();
+    this.rejoined = null;
+    this.reserve = new Set(reserve.map(address => home(plain(address))));
+    // home -> when the ban ends. Nodes on this computer aren't banned unless asked, so tests and local setups recover.
+    this.bans = new Map();
+    this.strikes = new Map(); // home -> payments with bad signatures it sent
+    this.self = randomBytes(8);
+    this.connections = new Set();
+    this.relayed = { in: 0, out: 0 }; // blocks downloaded from peers, and blocks sent to peers that asked, since the start
+    this.dials = new Set(peers);
+    this.redials = new Set();
+  }
+
+  get count() { return [...this.connections].filter(peer => peer.ready).length; }
+  // The most work any connected node says its chain has. Only for showing how far a sync has come.
+  get bestWork() { return [...this.connections].filter(peer => peer.ready && typeof peer.work === 'bigint').reduce((most, peer) => (peer.work > most ? peer.work : most), 0n); }
+
+  async start() {
+    this.server = createServer(socket => {
+      const from = home(plain(socket.remoteAddress ?? ''));
+      const reserved = this.reserve.has(from);
+      const inbound = [...this.connections].filter(peer => !peer.dialled);
+      if (this.banned(from)) return socket.destroy();
+      if (!reserved && inbound.filter(peer => peer.from === from).length >= this.maxPerHome) return socket.destroy(); // one visitor can't take every place
+      if (inbound.length >= this.maxInbound) {
+        const victim = this.leastUseful(inbound, reserved);
+        if (victim) {
+          victim.socket.destroy();
+          this.connections.delete(victim);
+        } else if (!reserved) return socket.destroy(); // reserved nodes get in even then: the operator listed them
+
+      }
+      return this.talk(socket, undefined, from, reserved);
+    });
+    await new Promise((resolve, reject) => this.server.once('error', reject).listen(this.port, this.open ? '0.0.0.0' : HOST, resolve));
+    for (const to of this.dials) this.dial(to);
+    this.timers = [
+      setInterval(() => this.announce(), this.keepalive),
+      setInterval(() => this.dropSilent(), Math.min(1000, this.patience)),
+      setInterval(() => this.watchAlone(), Math.min(1000, this.aloneAfter / 4)),
+    ];
+  }
+
+  dial(to) {
+    const { host, port } = readPeer(String(to));
+    const socket = connect(port, host);
+    socket.on('close', () => {
+      if (this.closed || !this.dials.has(to)) return;
+      const until = this.bans.get(home(socket.remoteAddress ?? '')) ?? 0;
+      const timer = setTimeout(() => {
+        this.redials.delete(timer);
+        this.dial(to);
+      }, Math.max(this.retry, until - Date.now()));
+      this.redials.add(timer);
+    });
+    this.talk(socket, to);
+  }
+
+  // The incoming node to push out for a newcomer: never a reserved one, and only one that sent nothing useful for
+  // `grace` (a reserved newcomer doesn't wait for that).
+  leastUseful(inbound, forReserved) {
+    const now = Date.now();
+    const candidates = inbound.filter(peer => !peer.reserved && (forReserved || now - peer.useful > this.grace));
+    return candidates.reduce((worst, peer) => (!worst || peer.useful < worst.useful ? peer : worst), null);
+  }
+
+  async talk(socket, dialled, from, reserved = false) {
+    const now = Date.now();
+    const peer = { socket, dialled, from, reserved, ready: false, work: 0n, sync: null, asked: 0, heard: now, useful: now, tokens: PAYMENT_BURST, filled: now };
+    this.connections.add(peer);
+    socket.on('error', () => {}); // a lost connection is normal. 'close' always follows.
+    socket.on('close', () => {
+      this.connections.delete(peer);
+      if (peer.ready) this.onPeers();
+    });
+    this.send(peer, TYPES.hello, concat(fromHex(this.chain.best[0].id), fromNumber(this.chain.tip.work, 32), this.self));
+    try {
+      for await (const { type, body } of readMessages(socket)) {
+        peer.heard = Date.now();
+        await this.handle(peer, type, body);
+        await drained(socket); // a node that doesn't read its answers gets no more of them
+      }
+    } catch (error) {
+      if (error instanceof Refused) {
+        const address = socket.remoteAddress ?? '';
+        if (error.cheat && !peer.harmless && (this.banLoopback || !LOOPBACK.test(address))) this.banFor(home(address));
+        this.log(`Disconnected a node: ${error.message}`);
+      }
+      else if (!error.code) this.log(`Disconnected a node after an unexpected error: ${error.stack}`);
+    }
+    socket.destroy();
+  }
+
+  banned(from) {
+    const until = this.bans.get(from);
+    if (until && until <= Date.now()) this.bans.delete(from);
+    return Boolean(until && until > Date.now());
+  }
+
+  banFor(from) {
+    if (!from) return;
+    if (this.bans.size >= MAX_BANS) this.bans.delete(this.bans.keys().next().value); // the oldest goes first
+    this.bans.set(from, Date.now() + this.ban);
+    this.log('Banned a node that broke a rule, for a day.');
+  }
+
+  send(peer, type, body) {
+    if (peer.socket.destroyed) return;
+    if (peer.socket.writableLength > MAX_UNSENT) peer.socket.destroy();
+    else peer.socket.write(encodeMessage(type, body));
+  }
+
+  broadcast(type, body, except) {
+    for (const peer of this.connections) if (peer.ready && peer !== except) this.send(peer, type, body);
+  }
+  announce() { this.broadcast(TYPES.tip, fromNumber(this.chain.tip.work, 32)); }
+  sharePayment(payment, except) { this.broadcast(TYPES.payment, payment.bytes, except); }
+
+  dropSilent() {
+    const now = Date.now();
+    const crowded = [...this.connections].filter(peer => !peer.dialled).length > this.maxInbound / 2;
+    for (const peer of this.connections) {
+      const late = peer.asked && now - peer.asked > this.patience;
+      const silent = now - peer.heard > (peer.ready ? this.keepalive * 3 : this.patience);
+      const idle = crowded && !peer.dialled && !peer.reserved && now - peer.useful > this.idle;
+      if (late || silent || idle) peer.socket.destroy();
+    }
+  }
+
+  // A node that was cut off can't know what the network did meanwhile. A miner whose internet drops may have mined
+  // more than `maxReorg` blocks alone. So after `aloneAfter` with no other node, the chain no longer counts as caught
+  // up, and the reorganisation limit doesn't stop it moving to the network's heavier chain when it's back. It counts
+  // again once every node it talks to has no more work than it (or `catchUp` after it found nodes again). A node that
+  // stays connected, like a shop's, is never affected: a private miner still can't reverse its payments.
+  watchAlone() {
+    const now = Date.now();
+    const ready = [...this.connections].filter(peer => peer.ready);
+    if (!ready.length) {
+      this.aloneSince ??= now;
+      this.rejoined = null;
+      if (!this.chain.alone && now - this.aloneSince >= this.aloneAfter) {
+        this.chain.alone = true;
+        this.log('No other node for a while. Until this node catches up again, it will follow the chain with the most work, however far back it splits.');
+      }
+      return;
+    }
+    this.aloneSince = null;
+    if (!this.chain.alone) return;
+    this.rejoined ??= now;
+    const caughtUp = ready.every(peer => !peer.sync && peer.work <= this.chain.tip.work);
+    if (caughtUp || now - this.rejoined >= this.catchUp) {
+      this.chain.alone = false;
+      this.rejoined = null;
+      for (const peer of ready) peer.far = false;
+      this.log('Caught up with the other nodes again.');
+    }
+  }
+
+  // At most `paymentRate` payments a second from one node, with room for a burst. The rest are ignored.
+  takeToken(peer) {
+    const now = Date.now();
+    peer.tokens = Math.min(PAYMENT_BURST, peer.tokens + ((now - peer.filled) / 1000) * this.paymentRate);
+    peer.filled = now;
+    if (peer.tokens < 1) return false;
+    peer.tokens--;
+    return true;
+  }
+
+  // A node that keeps sending payments with bad signatures is banned, even when it could be an honest mistake.
+  strike(peer) {
+    const from = peer.from ?? home(plain(peer.socket.remoteAddress ?? ''));
+    const count = (this.strikes.get(from) ?? 0) + 1;
+    if (this.strikes.size >= MAX_BANS) this.strikes.delete(this.strikes.keys().next().value);
+    this.strikes.set(from, count);
+    if (count >= MAX_STRIKES) {
+      this.strikes.delete(from);
+      throw cheat('It kept sending payments with bad signatures.');
+    }
+  }
+
+  async handle(peer, type, body) {
+    if (!peer.ready) {
+      if (type !== TYPES.hello) throw cheat("It didn't say hello first.");
+      return this.hello(peer, body);
+    }
+    switch (type) {
+      case TYPES.tip:
+        size(body, 32);
+        peer.work = toNumber(body);
+        return this.sync(peer);
+      case TYPES.getHeaders: return this.sendHeaders(peer, body);
+      case TYPES.headers: return this.takeHeaders(peer, body);
+      case TYPES.getBlock: {
+        size(body, 32);
+        const entry = this.chain.entries.get(toHex(body));
+        if (entry?.place !== undefined) this.relayed.out++;
+        return this.send(peer, TYPES.block, entry?.place === undefined ? undefined : this.chain.store.read(entry.place));
+      }
+      case TYPES.block: return this.takeBlock(peer, body);
+      case TYPES.payment:
+        if (!this.takeToken(peer)) return undefined;
+        try {
+          this.submit(body, peer);
+          peer.useful = Date.now();
+        } catch (error) {
+          if (!(error instanceof Refused) || error.cheat) throw error;
+          if (error.badSignature) this.strike(peer);
+          // the rest can happen to honest nodes
+        }
+        return undefined;
+      default: throw cheat('It said hello twice.');
+    }
+  }
+
+  hello(peer, body) {
+    size(body, 72);
+    peer.harmless = true; // these two are honest mistakes: drop it, but don't ban it
+    if (toHex(body.subarray(0, 32)) !== this.chain.best[0].id) throw cheat("It's on another blockchain.");
+    if (this.self.equals(body.subarray(64))) {
+      this.dials.delete(peer.dialled);
+      throw cheat("It's this node itself.");
+    }
+    peer.harmless = false;
+    peer.ready = true;
+    this.onPeers();
+    peer.work = toNumber(body.subarray(32, 64));
+    for (const payment of this.queue.pick()) this.send(peer, TYPES.payment, payment.bytes);
+    this.sync(peer);
+  }
+
+  // --- Catching up -----------------------------------------------------------------------------
+
+  ask(peer, type, body) {
+    peer.asked = Date.now();
+    this.send(peer, type, body);
+  }
+
+  sync(peer) {
+    if (peer.sync || peer.far || peer.work <= this.chain.tip.work) return;
+    peer.sync = { last: null, ids: [], next: 0, wanted: null };
+    // Some of our newest blocks, then fewer and fewer, back to the start.
+    const ids = [];
+    for (let height = this.chain.tip.height, step = 1; height > 0; height -= step) {
+      ids.push(fromHex(this.chain.best[height].id));
+      if (ids.length > 10) step *= 2;
+    }
+    this.ask(peer, TYPES.getHeaders, concat(...ids, fromHex(this.chain.best[0].id)));
+  }
+
+  sendHeaders(peer, body) {
+    if (body.length === 0 || body.length % 32) throw cheat('A message had the wrong size.');
+    let from = 0;
+    for (let at = 0; at < body.length; at += 32) {
+      const entry = this.chain.entries.get(toHex(body.subarray(at, at + 32)));
+      if (!entry || !this.chain.isBest(entry)) continue;
+      from = entry.height;
+      break;
+    }
+    this.send(peer, TYPES.headers, concat(...this.chain.best.slice(from + 1, from + 1 + this.batch).map(entry => entry.header)));
+  }
+
+  async takeHeaders(peer, body) {
+    const { sync } = peer;
+    if (!sync || sync.wanted) throw cheat("It sent headers we didn't ask for.");
+    if (body.length % HEADER_SIZE) throw cheat('A message had the wrong size.');
+    peer.asked = 0;
+    const before = sync.last?.work ?? -1n;
+    for (let at = 0; at < body.length; at += HEADER_SIZE) {
+      const block = decodeHeader(body.subarray(at, at + HEADER_SIZE));
+      const known = this.chain.entries.get(block.id);
+      if (known) {
+        sync.last = known;
+        continue;
+      }
+      const parent = sync.last?.id === block.previous ? sync.last : this.chain.entries.get(block.previous);
+      if (!parent) throw cheat("Its headers don't connect.");
+      try {
+        sync.last = this.chain.checkHeader(block, parent);
+      } catch (error) {
+        if (!error.later) throw error;
+        peer.sync = null; // a clock is wrong, theirs or ours. Try again at the next announcement.
+        return undefined;
+      }
+      sync.ids.push(block.id);
+      peer.useful = Date.now();
+      await breathe(); // checking work takes time, so let the rest of the node run in between
+    }
+    if (sync.last && this.chain.tooDeep(sync.last)) {
+      // Its chain splits from ours too far back. We keep ours, and stop asking this node until it reconnects.
+      peer.sync = null;
+      peer.far = true;
+      this.log(`A node is on a branch that splits more than ${this.chain.network.maxReorg} blocks back. Keeping ours: if the network split, an operator must choose.`);
+      return undefined;
+    }
+    const ahead = sync.last && sync.last.work > this.chain.tip.work;
+    if (ahead || sync.ids.length >= MAX_PLANNED) return this.nextBlock(peer);
+    if (this.chain.tip.work >= peer.work) return this.nextBlock(peer); // someone else was faster
+    if (!sync.last || sync.last.work <= before) throw cheat("It doesn't have the work it claims.");
+    return this.ask(peer, TYPES.getHeaders, fromHex(sync.last.id));
+  }
+
+  nextBlock(peer) {
+    const { sync } = peer;
+    while (this.chain.entries.has(sync.ids[sync.next])) sync.next++;
+    sync.wanted = sync.ids[sync.next];
+    if (sync.wanted) return this.ask(peer, TYPES.getBlock, fromHex(sync.wanted));
+    peer.sync = null;
+    return this.sync(peer); // there may be more
+  }
+
+  takeBlock(peer, body) {
+    const { sync } = peer;
+    if (!sync?.wanted || blockId(body.subarray(0, HEADER_SIZE)) !== sync.wanted) throw cheat("It sent a block we didn't ask for.");
+    peer.asked = 0;
+    this.chain.add(body);
+    this.relayed.in++;
+    peer.useful = Date.now();
+    this.nextBlock(peer);
+  }
+
+  async close() {
+    this.closed = true;
+    this.timers?.forEach(clearInterval);
+    this.redials.forEach(clearTimeout);
+    for (const { socket } of this.connections) socket.destroy();
+    if (this.server?.listening) await new Promise(resolve => this.server.close(resolve));
+  }
+}
+
+function drained(socket) {
+  if (!socket.writableNeedDrain || socket.destroyed) return undefined;
+  return new Promise(resolve => {
+    const done = () => {
+      socket.off('drain', done).off('close', done);
+      resolve();
+    };
+    socket.on('drain', done).on('close', done);
+  });
+}

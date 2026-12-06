@@ -1,0 +1,62 @@
+#!/bin/sh
+# nostra: mine, run a node, use the wallet and watch the live screen on the Nostra testnet.
+#   nostra mine <address>     mine to an address (with no address: mine to your wallet, or make one first)
+#   nostra node [--public]    run a full node that helps the network, without mining (--public: others can connect; open port 4300)
+#   nostra wallet new         make a wallet (also: receive, balance, send, history, restore, export-backup; nostra wallet help)
+#   nostra watch              the live screen of a node that's already running
+#   nostra version
+# Your chain is kept in ~/nostra/data and your wallet in ~/nostra/wallet.json, so an update never touches them.
+# If the node stops because of an error, it starts again by itself after 10 seconds. Ctrl+C stops it for good.
+HERE=$(cd "$(dirname "$0")" && pwd)
+# Installed, this script is in <home>/bin next to <home>/app. Otherwise the home is the nostra folder in your home.
+if [ -z "${NOSTRA_HOME:-}" ] && [ -f "$HERE/../app/chain/start.js" ]; then NOSTRA_HOME=$(cd "$HERE/.." && pwd); fi
+NOSTRA_HOME="${NOSTRA_HOME:-$HOME/nostra}"
+if [ -f "$HERE/chain/start.js" ]; then APP="$HERE/chain"; else APP="$NOSTRA_HOME/app/chain"; fi
+export NOSTRA_DATA="${NOSTRA_DATA:-$NOSTRA_HOME/data}"
+export NOSTRA_WALLET="${NOSTRA_WALLET:-$NOSTRA_HOME/wallet.json}"
+export NOSTRA_LAUNCHER=1
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "Nostra needs Node.js 22 or later, and it isn't installed. Get the LTS version from https://nodejs.org"
+  exit 1
+fi
+if [ ! -f "$APP/start.js" ]; then
+  echo "Nostra isn't installed in $NOSTRA_HOME. Install it with: curl -fsSL https://nostra.sh/install.sh | sh"
+  exit 1
+fi
+mkdir -p "$NOSTRA_DATA"
+
+# Runs the node, and starts it again if it stops because of an error (not after Ctrl+C).
+run_node() {
+  trap 'stopping=1' INT TERM
+  stopping=0
+  while :; do
+    node "$APP/start.js" "$@"
+    code=$?
+    if [ "$code" -eq 0 ] || [ "$stopping" -eq 1 ] || [ "$code" -eq 130 ]; then exit 0; fi
+    # 2 means it crashed while running, and above 128 that something killed it. Anything else (1) means it couldn't
+    # start, like a port in use or a wrong address: the message above says why, and trying again wouldn't help.
+    if [ "$code" -ne 2 ] && [ "$code" -le 128 ]; then exit "$code"; fi
+    echo "The node stopped. It starts again in 10 seconds (Ctrl+C to quit)."
+    sleep 10 || exit 0
+  done
+}
+
+command="$1"
+[ $# -gt 0 ] && shift
+case "$command" in
+  mine)
+    case "$1" in
+      0x*) address="$1"; shift; run_node --mine "$address" "$@" ;;
+      *) run_node "$@" ;; # no address: it offers your wallet, or to make one
+    esac ;;
+  node) export NOSTRA_NO_OFFER=1; run_node "$@" ;;
+  wallet) exec node "$APP/wallet.js" "$@" ;;
+  watch) exec node "$APP/watch.js" "$@" ;;
+  version|--version|-v) node -p "'nostra ' + require('$APP/package.json').version" ;;
+  help|--help|-h|'')
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)
+    echo "nostra doesn't know \"$command\". Try: nostra mine <address>, nostra node, nostra wallet new, nostra watch, nostra help"
+    exit 1 ;;
+esac

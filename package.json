@@ -1,0 +1,17 @@
+{
+  "name": "nostra-chain",
+  "version": "0.3.1",
+  "description": "Nostra's own proof-of-work layer 1, where every payment needs two post-quantum signatures (ML-DSA-65 and SLH-DSA-SHA2-128s). Testnet software.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "author": "Nostra",
+  "homepage": "https://nostra.sh",
+  "scripts": {
+    "start": "node chain/start.js --network testnet --peer nostra.sh:4300",
+    "test": "node --test --test-concurrency=1 \"chain/test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
