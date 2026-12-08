@@ -46,7 +46,7 @@ export async function startNode({ network, folder, port, api, site, peers, mine,
     await node.close();
     throw error;
   }
-  if (mine) node.miner = new Miner({ chain, queue, address: mine, threads, log, paused });
+  if (mine) node.miner = new Miner({ chain, queue, address: mine, threads, log, paused, behind: () => talk.behind() });
   return node;
 }
 

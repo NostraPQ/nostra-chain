@@ -18,9 +18,10 @@ export class Limits {
     const key = createHmac('sha256', this.secret).update(name).digest('hex');
     const times = (this.seen.get(key)?.times ?? []).filter(time => now - time < period);
     if (times.length >= most) return null;
+    // Full table: refuse new names instead of forgetting old ones, so nobody can flush their own limit.
+    if (!this.seen.has(key) && this.seen.size >= this.maxSeen) return null;
     const entry = { times: [...times, now], period };
     this.seen.set(key, entry);
-    if (this.seen.size > this.maxSeen) this.seen.delete(this.seen.keys().next().value);
     return () => {
       const { times: latest } = this.seen.get(key) ?? { times: [] };
       if (latest.includes(now)) latest.splice(latest.indexOf(now), 1);
@@ -41,10 +42,15 @@ export function visitor(request) {
   return `visitor ${isIP(ip) ? home(ip) : 'on this computer'}`;
 }
 
-// Homes get a whole block of IPv6 addresses, so only the first half counts.
+// Homes get a whole block of IPv6 addresses (a /64 up to a /48), so only the first 56 bits count.
 export function home(ip) {
   if (!isIPv6(ip)) return ip;
+  // An IPv4 address written the IPv6 way (::ffff:1.2.3.4) is that IPv4 visitor, not one shared IPv6 home.
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (v4) return v4[1];
   const [start, end] = ip.toLowerCase().split('::').map(part => part.split(':').filter(Boolean));
   const gap = end ? Array(Math.max(0, 8 - start.length - end.length)).fill('0') : [];
-  return [...start, ...gap, ...(end ?? [])].slice(0, 4).map(part => parseInt(part, 16)).join(':');
+  const parts = [...start, ...gap, ...(end ?? [])].slice(0, 4).map(part => parseInt(part, 16));
+  parts[3] &= 0xff00;
+  return parts.join(':');
 }

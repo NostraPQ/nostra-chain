@@ -78,6 +78,9 @@ export class Chain {
     if (parent.broken || this.broken.has(block.id)) throw cheat('This block is broken or follows a broken one.');
     if (block.previous !== parent.id || block.height !== parent.height + 1) throw cheat('This block has the wrong height or parent.');
     if (block.time < this.earliestTime(parent)) throw cheat("This block's time is too old.");
+    // A block from our own disk was checked when it was saved, by the rules of that day: it still loads.
+    const agreed = this.network.checkpoints?.[block.height];
+    if (agreed && agreed !== block.id && !saved) throw new Refused(`This is not the block the network has at height ${block.height}: this version has a checkpoint there.`); // not `cheat`: a node on an old side branch is lost, not lying
     const target = this.nextTarget(parent, block.time);
     if (!saved) {
       if (block.time > this.now() + MAX_AHEAD) throw new Refused("This block's time is too far ahead.", { later: true });
@@ -130,10 +133,18 @@ export class Chain {
   // True if moving to the branch that ends in `entry` would rewrite more of our blocks than the network allows.
   // The limit only counts once this node has caught up with the network (see rules.js).
   tooDeep(entry) {
-    if (!this.synced()) return false;
     let fork = entry;
     while (!this.isBest(fork)) fork = fork.parent;
+    if (fork.height < this.checkpointHeight()) return true; // never below a checkpoint, caught up or not
+    if (!this.synced()) return false;
     return this.tip.height - fork.height > (this.network.maxReorg ?? Infinity);
+  }
+
+  // The height of the newest checkpoint block this node has on its chain, or 0.
+  checkpointHeight() {
+    let newest = 0;
+    for (const [height, id] of Object.entries(this.network.checkpoints ?? {})) if (Number(height) > newest && this.best[height]?.id === id) newest = Number(height);
+    return newest;
   }
 
   readPayments(entry) { return decodeBlock(this.blockBytes(entry), this.network).payments; }

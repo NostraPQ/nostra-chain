@@ -8,6 +8,7 @@ import { connect, createServer } from 'node:net';
 import { setImmediate as breathe } from 'node:timers/promises';
 import { blockId, decodeHeader, HEADER_SIZE } from './block.js';
 import { concat, fromHex, fromNumber, toHex, toNumber } from './bytes.js';
+import { workOf } from './difficulty.js';
 import { MAX_PAYMENT_SIZE } from './payment.js';
 import { home } from './limits.js';
 import { Refused } from './refused.js';
@@ -27,6 +28,7 @@ const MAX_LOCATOR = 64;
 const MAX_HEADERS = 500; // in one message
 const MAX_PLANNED = 50_000; // blocks to download from one node in one go
 const MAX_UNSENT = 4_000_000; // bytes waiting for a slow node
+const AHEAD = 16; // blocks asked for ahead of the one being checked while catching up, so a far-away node doesn't cost a round trip for each
 const BAN = 24 * 60 * 60 * 1000; // how long a node that broke a rule is shut out, in milliseconds
 const MAX_BANS = 10_000;
 const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
@@ -35,6 +37,7 @@ const PAYMENT_BURST = 200; // ... and at once, enough for a whole queue after he
 const MAX_STRIKES = 5; // payments with bad signatures before a node is banned
 const ALONE_AFTER = 2 * 60_000; // with no other node for this long, a node no longer counts as caught up
 const CATCH_UP = 10 * 60_000; // ... until it has caught up with the nodes it finds again, or this long after
+const SLACK = 3n; // blocks of work another node may be ahead before this node counts as behind: a new block is announced a moment before it arrives
 const LIMITS = {
   [TYPES.hello]: 72, // blockchain 32 | work 32 | random number 8
   [TYPES.getHeaders]: MAX_LOCATOR * 32,
@@ -89,7 +92,7 @@ const plain = address => (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address) ? address
 //   (a new header, block or payment), if that is longer than `grace`. A tip announcement alone doesn't count.
 // - When more than half the places are taken, nodes that sent nothing useful for `idle` are dropped.
 export class Peers {
-  constructor({ chain, queue, submit, port, peers = [], log = () => {}, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 32, open = false, maxPerHome = open ? 3 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {} }) {
+  constructor({ chain, queue, submit, port, peers = [], log = () => {}, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, maxPerHome = open ? 3 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {} }) {
     Object.assign(this, { chain, queue, submit, port, log, retry, keepalive, patience, batch, maxInbound, open, maxPerHome, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers });
     // A node that just started doesn't know what happened while it was off, or whether it was mining alone before:
     // it counts as caught up only once it has caught up with the nodes it finds.
@@ -108,8 +111,24 @@ export class Peers {
   }
 
   get count() { return [...this.connections].filter(peer => peer.ready).length; }
-  // The most work any connected node says its chain has. Only for showing how far a sync has come.
-  get bestWork() { return [...this.connections].filter(peer => peer.ready && typeof peer.work === 'bigint').reduce((most, peer) => (peer.work > most ? peer.work : most), 0n); }
+  // The most work we have reason to believe another node's chain has: what a node we chose says (one we connected
+  // to, or one with a reserved place), or what any node has proved by sending headers with that work. A stranger's
+  // word alone doesn't count, so nobody can make this node look behind. Not a rule: only for `behind` and the status.
+  get knownWork() {
+    let most = 0n;
+    for (const peer of this.connections) {
+      if (!peer.ready || peer.far) continue;
+      const shown = peer.sync?.last?.work ?? 0n;
+      const work = (peer.dialled !== undefined || peer.reserved) && peer.work > shown ? peer.work : shown;
+      if (work > most) most = work;
+    }
+    return most;
+  }
+
+  // True while this node still has blocks to fetch: another node's chain has over `SLACK` blocks more work than ours.
+  // This is what "synced" means to people. `chain.synced()` answers another question (whether the reorganisation
+  // limit applies), and turns true `catchUp` after a node finds its peers, even when a long download isn't done.
+  behind() { return this.knownWork > this.chain.tip.work + SLACK * workOf(this.chain.nextTarget(this.chain.tip)); }
 
   async start() {
     this.server = createServer(socket => {
@@ -165,6 +184,7 @@ export class Peers {
     const peer = { socket, dialled, from, reserved, ready: false, work: 0n, sync: null, asked: 0, heard: now, useful: now, tokens: PAYMENT_BURST, filled: now };
     this.connections.add(peer);
     socket.on('error', () => {}); // a lost connection is normal. 'close' always follows.
+    socket.setNoDelay?.(true); // messages are small and each one is awaited: holding one back to fill a packet costs a round trip
     socket.on('close', () => {
       this.connections.delete(peer);
       if (peer.ready) this.onPeers();
@@ -333,7 +353,7 @@ export class Peers {
 
   sync(peer) {
     if (peer.sync || peer.far || peer.work <= this.chain.tip.work) return;
-    peer.sync = { last: null, ids: [], next: 0, wanted: null };
+    peer.sync = { last: null, ids: [], next: 0, asked: [] }; // `asked`: blocks asked for and not here yet, in order
     // Some of our newest blocks, then fewer and fewer, back to the start.
     const ids = [];
     for (let height = this.chain.tip.height, step = 1; height > 0; height -= step) {
@@ -357,7 +377,7 @@ export class Peers {
 
   async takeHeaders(peer, body) {
     const { sync } = peer;
-    if (!sync || sync.wanted) throw cheat("It sent headers we didn't ask for.");
+    if (!sync || sync.asked.length) throw cheat("It sent headers we didn't ask for.");
     if (body.length % HEADER_SIZE) throw cheat('A message had the wrong size.');
     peer.asked = 0;
     const before = sync.last?.work ?? -1n;
@@ -395,20 +415,28 @@ export class Peers {
     return this.ask(peer, TYPES.getHeaders, fromHex(sync.last.id));
   }
 
+  // Asks for the next blocks of the plan, up to `AHEAD` at a time. The other node answers them in the order asked,
+  // so the next one is usually already on its way while this node checks the last.
   nextBlock(peer) {
     const { sync } = peer;
-    while (this.chain.entries.has(sync.ids[sync.next])) sync.next++;
-    sync.wanted = sync.ids[sync.next];
-    if (sync.wanted) return this.ask(peer, TYPES.getBlock, fromHex(sync.wanted));
+    while (sync.asked.length < AHEAD && sync.next < sync.ids.length) {
+      const id = sync.ids[sync.next++];
+      if (this.chain.entries.has(id)) continue; // another node brought it meanwhile
+      sync.asked.push(id);
+      this.ask(peer, TYPES.getBlock, fromHex(id));
+    }
+    if (sync.asked.length) return undefined;
     peer.sync = null;
     return this.sync(peer); // there may be more
   }
 
   takeBlock(peer, body) {
     const { sync } = peer;
-    if (!sync?.wanted || blockId(body.subarray(0, HEADER_SIZE)) !== sync.wanted) throw cheat("It sent a block we didn't ask for.");
-    peer.asked = 0;
-    this.chain.add(body);
+    const wanted = sync?.asked[0];
+    if (!wanted || blockId(body.subarray(0, HEADER_SIZE)) !== wanted) throw cheat("It sent a block we didn't ask for.");
+    sync.asked.shift();
+    peer.asked = sync.asked.length ? Date.now() : 0; // the wait starts again for the next one that's on its way
+    if (!this.chain.entries.has(wanted)) this.chain.add(body); // unless another node brought it first
     this.relayed.in++;
     peer.useful = Date.now();
     this.nextBlock(peer);

@@ -33,6 +33,7 @@ try {
     peer: { type: 'string', multiple: true, default: [] }, // another node: a port on this computer, or an address like node.example.org:4300
     public: { type: 'boolean', default: false }, // lets nodes on other computers connect
     reserve: { type: 'string', multiple: true, default: [] }, // the IP address of a known node: it always gets a place
+    places: { type: 'string', default: '64' }, // how many nodes may connect in at once
     folder: { type: 'string' }, // where blocks are saved
     mine: { type: 'string' }, // the address that gets the rewards
     threads: { type: 'string', default: String(Math.max(1, availableParallelism() - 1)) }, // all cores but one
@@ -108,6 +109,7 @@ try {
   const port = number('port', values.port ?? String(network.port), 65535);
   const api = number('api', values.api ?? String(network.api), 65535);
   const threads = number('threads', values.threads, 64);
+  const maxInbound = number('places', values.places, 1000);
   folder = values.folder ?? join(process.env.NOSTRA_DATA ?? join(import.meta.dirname, 'data'), `${values.network}-${port}`);
   showScreen = wantsScreen(values);
   if (showScreen) splash('Opening the chain…');
@@ -117,6 +119,7 @@ try {
     folder,
     open: values.public,
     reserve,
+    maxInbound,
     mine: values.mine,
     faucet: values.faucet && await openWallet(values.faucet),
     site: values.site,
@@ -143,7 +146,8 @@ try {
   // No other node after a while: say why, if we can tell (no internet, or the seed node not answering).
   let told = false;
   setInterval(async () => {
-    if (node.peers.count > 0 || !peers.length) return void (told = false);
+    // Nothing left to dial: no --peer, or the only one turned out to be this node itself (the seed node's own case).
+    if (node.peers.count > 0 || !node.peers.dials.size) return void (told = false);
     if (told) return;
     told = true;
     const host = readPeer(peers[0]).host;

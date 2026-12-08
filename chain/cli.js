@@ -8,8 +8,9 @@ Commands
   nostra mine [0x...]     mine testnet N to an address, or to your wallet
                           (the first time, it offers to make a wallet)
   nostra node             run a full node that helps the network, no mining
-  nostra wallet <cmd>     new, address, balance, receive, send, history ...
+  nostra wallet <cmd>     new, list, overview, balance, send, history ...
                           (nostra wallet help lists them all)
+  nostra tx <id>          one payment, with both signatures checked
   nostra watch            the live screen of a node that is already running
   nostra version          show the installed version
   nostra help             show this text
@@ -18,6 +19,7 @@ Options for mine and node
   --threads <n>           mining threads (default: all cores but one)
   --plain                 log lines and a status line, no live screen
   --public                let other nodes connect in (open port 4300)
+  --places <n>            how many nodes may connect in (default 64)
   --peer <host:port>      a node to join (default: nostra.sh:4300)
   --port <n>              port for other nodes (default 4300)
   --api <n>               local API port (default 4310)
@@ -81,10 +83,10 @@ export const statusLine = (status, now = new Date()) => {
   return `${time}  ${light(parts.join('  '))}`;
 };
 
-export const GUIDE = `First run: this will make a wallet for the test coins.
+export const GUIDE = `First run: this will make a wallet for your testnet N.
   - Pick a password of at least 16 characters. A few random words are fine.
   - The password locks the wallet file on this computer. It cannot be reset.
-  - You will see 24 recovery words once. Write them down and keep them private.
+  - You will see your 24 backup words once. Write them down and keep them private.
   - Treat the wallet like a real one: keep the words and password safe.`;
 
 // The messages for a wrong command line, each with the fix.

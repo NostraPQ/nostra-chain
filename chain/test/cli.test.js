@@ -79,7 +79,9 @@ test('wallet and watch take --help and explain a wrong option without a stack tr
 test('the copy follows the house rules', async () => {
   const { readFileSync, readdirSync } = await import('node:fs');
   const root = join(import.meta.dirname, '..', '..');
-  const files = ['README.md', 'chain/README.md', 'nostra', 'nostra.cmd', ...readdirSync(join(root, 'chain')).filter(f => f.endsWith('.js')).map(f => `chain/${f}`)];
+  const { existsSync } = await import('node:fs');
+  // In the release the launchers and the main README sit one folder up. A checkout with only chain/ has none there.
+  const files = [...['README.md', 'nostra', 'nostra.cmd'].filter(f => existsSync(join(root, f))), 'chain/README.md', ...readdirSync(join(root, 'chain')).filter(f => f.endsWith('.js')).map(f => `chain/${f}`)];
   for (const file of files) {
     const text = readFileSync(join(root, file), 'utf8');
     assert.ok(!text.includes('—'), `em dash in ${file}`);

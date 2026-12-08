@@ -50,7 +50,11 @@ export function mined(network, height) {
 // `minWork` (raised in later versions, like a checkpoint, as the real chain grows). A node that had no other node to
 // talk to for a while doesn't count as caught up either, until it has caught up with them again (peers.js).
 // `pauseAlone`: miners stop while their node has no other node to talk to, so they don't build a branch of their own.
-const network = (title, name, blockSeconds, startWork, startTime, { port = 4300, api = 4310, reward = FLAT_REWARD, maxReorg = 6, syncedAge = 24 * 60 * 60, minWork = 0n, pauseAlone = false } = {}) => ({
+// `checkpoints`: blocks every node of this version agrees on, as { height: id }. A node never takes another block at
+// one of these heights, and never leaves a checkpoint block it has, however much work another branch shows. So the
+// chain up to the newest checkpoint can't be rewritten by anyone, also not for a node that is new or was cut off.
+// They are not part of the genesis: a later version adds newer ones as the chain grows.
+const network = (title, name, blockSeconds, startWork, startTime, { port = 4300, api = 4310, reward = FLAT_REWARD, maxReorg = 6, syncedAge = 24 * 60 * 60, minWork = 0n, pauseAlone = false, checkpoints = {} } = {}) => ({
   title, // for people
   name, // part of every signature
   blockSeconds,
@@ -63,6 +67,7 @@ const network = (title, name, blockSeconds, startWork, startTime, { port = 4300,
   syncedAge,
   minWork,
   pauseAlone,
+  checkpoints,
 });
 
 const START = Date.UTC(2026, 11, 3) / 1000;
@@ -77,8 +82,19 @@ export function genesisFor({ name, blockSeconds, easiest, startTime, reward = FL
 // How long a payment stays valid by default: about a day of blocks. After that it can't go into any block.
 export const expiryFrom = (network, height) => height + Math.ceil((24 * 60 * 60) / network.blockSeconds);
 
+// Blocks of the public testnet, read from it on 7 December 2026 and checked by downloading the whole chain with
+// these checkpoints on. TESTNET_MIN_WORK is the chain's total work at the newest one (block 2,300).
+const TESTNET_CHECKPOINTS = {
+  500: '9f7bb200f4d22cbe57bf126ba13fb1a21270b089b2179c2efeec90226d66c7f9',
+  1000: 'f0175ce18405e935db7864a71ba709c05ebfdc5b38af0a6937045592b71962f3',
+  1500: '12bd20e29faa3340abd7a1422d61793cb717b57ed43a3ce9d2de6a4e69c0f40e',
+  2000: '240ec1f39b1cbaf2872a3bb55777f815f693e7e69c07dd0cd8987c2b4699b128',
+  2300: '17108230fbbf24dfcdce5e251c22d1420b313860216496f1346ce542d5992980',
+};
+const TESTNET_MIN_WORK = 50_589_766n;
+
 export const NETWORKS = {
-  testnet: network('Nostra testnet', 'nostra-testnet-1', 60, 2048n, START, { pauseAlone: true }), // the public test network: see README.md
+  testnet: network('Nostra testnet', 'nostra-testnet-1', 60, 2048n, START, { pauseAlone: true, checkpoints: TESTNET_CHECKPOINTS, minWork: TESTNET_MIN_WORK }), // the public test network: see docs/testnet.md
   local: network('Nostra on this computer', 'nostra-local', 5, 100n, START), // quick blocks, for trying it on one computer
   instant: network('Nostra test', 'nostra-instant', 60, 1n, START), // for the automatic tests
 };

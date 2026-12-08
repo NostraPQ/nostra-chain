@@ -29,4 +29,7 @@ test('a flood of visitors can not fill the memory', () => {
   const limits = new Limits(() => 0, 100);
   for (let i = 0; i < 1000; i++) limits.take(`visitor ${i}`, 5, 1000);
   assert.ok(limits.seen.size <= 100);
+  // When the table is full, a new name is refused, and the names already in it keep their count.
+  assert.equal(limits.take('one more visitor', 5, 1000), null);
+  assert.ok(limits.take('visitor 0', 5, 1000));
 });

@@ -3,6 +3,7 @@
 #   nostra mine <address>     mine to an address (with no address: mine to your wallet, or make one first)
 #   nostra node [--public]    run a full node that helps the network, without mining (--public: others can connect; open port 4300)
 #   nostra wallet new         make a wallet (nostra wallet help lists the other wallet commands)
+#   nostra tx <id>            look up one payment and check both of its signatures
 #   nostra watch              the live screen of a node that's already running
 #   nostra version
 # Your chain is kept in ~/nostra/data and your wallet in ~/nostra/wallet.json, so an update never touches them.
@@ -48,6 +49,7 @@ case "$command" in
   mine) export NOSTRA_COMMAND=mine; run_node "$@" ;; # an address anywhere after mine; none: it offers your wallet
   node) export NOSTRA_COMMAND=node NOSTRA_NO_OFFER=1; run_node "$@" ;;
   wallet) exec node "$APP/wallet.js" "$@" ;;
+  tx) exec node "$APP/wallet.js" tx "$@" ;;
   watch) exec node "$APP/watch.js" "$@" ;;
   version|--version|-v) node -p "'nostra ' + require('$APP/package.json').version" ;;
   help|--help|-h|'')

@@ -96,8 +96,8 @@ export async function startApi(node, port, site) {
       tip: chain.tip.id,
       difficulty: String(workOf(chain.nextTarget(chain.tip))),
       peers: peers.count,
-      sync: { work: String(chain.tip.work), best: String(peers.bestWork > chain.tip.work ? peers.bestWork : chain.tip.work) }, // how far a sync has come
-      synced: chain.synced(), // false while catching up, or after a while with no other node
+      sync: { work: String(chain.tip.work), best: String(peers.knownWork > chain.tip.work ? peers.knownWork : chain.tip.work) }, // how far a sync has come
+      synced: chain.synced() && !peers.behind(), // false while this node still has blocks to fetch, however long that takes, or after a while with no other node
       miningPaused: paused(), // true on a public network while this node has no other node to talk to
       waiting: queue.size,
       relayed: { ...peers.relayed }, // blocks downloaded from peers and sent to peers since the start, for the node screen
@@ -220,6 +220,7 @@ export async function startApi(node, port, site) {
     },
     'POST faucet': async (key, query, request) => {
       if (!faucet) throw new Problem(404, 'This node has no faucet.');
+      slowDown('faucet', request, 20); // far more than a person needs, and a script can't keep the faucet's signing busy
       const body = await readBody(request);
       let address;
       try {

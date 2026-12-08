@@ -167,6 +167,12 @@ and after 2 minutes with no other node to talk to; the mark goes once every node
 internet dropped while it kept mining, still moves to the network's chain. A node that stays connected, like a shop's,
 always keeps the limit. This limit is a node rule, so it isn't part of the genesis id.
 
+**Checkpoints.** A version of the node may carry checkpoints for a network: a height and the id of the block the
+network has there. A node refuses a header at a checkpoint height with another id, and never moves to a branch that
+forks below its newest checkpoint that it has, caught up or not. The testnet's are in `rules.js`
+(`TESTNET_CHECKPOINTS`, heights 500 to 2,300). Checkpoints are a node rule too: they aren't part of the genesis id,
+and a block is never valid because of one.
+
 **Mining pause.** On the testnet (`pauseAlone`), a node's miner, and the work it hands to web miners, stop while the
 node has no other node to talk to, so a cut-off miner doesn't build a branch of its own. The local and test networks
 don't pause. When the chain changes, payments from blocks that left it go back to the
@@ -203,9 +209,10 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   waits, and no key change while its payments wait. Blocks are filled by bytes.
 - **Peers:** messages are `type (1) || length (4) || body`. Types: 1 hello (genesis id 32, chain work 32, random 8),
   2 get headers (up to 64 ids), 3 headers (up to 500), 4 get block (id), 5 block (at most 1,000,000), 6 payment (at most
-  15,158), 7 tip (work 32). A node asks for headers first and downloads blocks only from a chain with more work.
+  15,158), 7 tip (work 32). A node asks for headers first and downloads blocks only from a chain with more work. While catching up it
+  asks for up to 16 blocks ahead of the one it is checking; the answers must come back in the order asked.
   A node that breaks a rule is disconnected and banned for a day (nodes on the same computer only disconnected).
-  At most 32 incoming connections, 3 from one visitor on a public node. Addresses given with `--reserve` (and the IP
+  At most 64 incoming connections (`--places` changes it), 3 from one visitor on a public node. Addresses given with `--reserve` (and the IP
   addresses given with `--peer`) always get in and are never pushed out. When every place is taken, a newcomer pushes
   out the incoming node that has gone longest without sending anything useful (a new header, block or payment; tip
   announcements don't count), if that is more than 60 seconds. When more than half the places are taken, incoming
@@ -214,7 +221,8 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   whose signatures fail is remembered by the hash of all its bytes, so a repeat costs no new check (the memory is
   cleared when the chain changes). A node that sends 5 payments with bad signatures is banned for a day.
 - **API:** request bodies at most 64 KB; per visitor and minute: 60 payments or key changes, 120 work requests, 20 work
-  answers, 120 searches, 60 signed-payment reads. Faucet: one gift a day for each address, three a day for each visitor.
+  answers, 120 searches, 60 signed-payment reads. Faucet: one gift a day for each address, three a day for each visitor, and 20 faucet requests a minute. After a
+  restart the node reads from the chain which addresses had a gift in the last day.
 
 ## 10. Checks of the signature code
 

@@ -11,8 +11,9 @@ const KEEP_MINED = 100_000; // how many ids of blocks this node mined to remembe
 
 export class Miner {
   // `paused()`: true while mining should wait, like when the node has no other node to talk to on a public network.
-  constructor({ chain, queue, address, threads = 1, log = () => {}, paused = () => false }) {
-    Object.assign(this, { chain, queue, address, log, paused });
+  // `behind()`: true while the node still has blocks to fetch from another node.
+  constructor({ chain, queue, address, threads = 1, log = () => {}, paused = () => false, behind = () => false }) {
+    Object.assign(this, { chain, queue, address, log, paused, behind });
     this.waiting = false;
     this.job = new Int32Array(new SharedArrayBuffer(4)); // threads stop as soon as this number changes
     this.tries = new BigInt64Array(new SharedArrayBuffer(8)); // every try of every thread, for the hashrate
@@ -92,8 +93,9 @@ export class Miner {
       const { height, id } = this.chain.add(concat(header, this.body)); // the node calls update() when this changes the chain
       this.mined.add(id);
       if (this.mined.size > KEEP_MINED) this.mined.delete(this.mined.values().next().value);
-      // While catching up, the network is far ahead, so a block found on the old tip is soon replaced: say so.
-      this.log(this.chain.synced?.() === false ? `Mined block ${height} on an old tip while syncing (it won't count).` : `Mined block ${height}.`);
+      // While catching up, another node is known to be far ahead, so a block found on the old tip is soon replaced:
+      // say so. A node that is only alone (one node on a local network, or a seed nobody has joined yet) isn't behind.
+      this.log(this.behind() ? `Mined block ${height} on an old tip while syncing (it won't count).` : `Mined block ${height}.`);
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       this.log(`A mined block was refused: ${error.message}`);

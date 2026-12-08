@@ -69,14 +69,16 @@ test('the live screen shows the mark, the stats, the miner and the newest blocks
   });
   assert.match(plain, /nostra-instant +block \d+/);
   assert.doesNotMatch(plain, /\x1b\[/);
-  // start.js draws the screen in a real terminal (also when started from a systemd session), not with --plain or without a terminal.
+  // start.js draws the screen in a real terminal, and not with --plain. Under systemd the output is the journal, not
+  // a terminal, so it gets plain lines; a terminal opened from a systemd session is still a terminal (0.3.2).
   const tty = { isTTY: true };
   assert.equal(wantsScreen({ mine: ana.address }, {}, tty), true);
   assert.equal(wantsScreen({ mine: ana.address, plain: true }, {}, tty), false);
   assert.equal(wantsScreen({}, {}, tty), true); // a node that doesn't mine gets the screen too, without the miner
   assert.equal(wantsScreen({ mine: ana.address }, {}, { isTTY: false }), false);
-  assert.equal(wantsScreen({ mine: ana.address }, { TERM: 'dumb' }, tty), false);
   assert.equal(wantsScreen({ mine: ana.address }, { INVOCATION_ID: 'x' }, tty), true);
+  assert.equal(wantsScreen({ mine: ana.address }, { INVOCATION_ID: 'x' }, { isTTY: false }), false);
+  assert.equal(wantsScreen({ mine: ana.address }, { TERM: 'dumb' }, tty), false);
   // A wrong port gets a plain message, not a crash.
   assert.match(await screen(4399, '--frame', '80'), /No node answers at 127\.0\.0\.1:4399/);
 });

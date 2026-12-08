@@ -39,6 +39,14 @@ export const rule = (title, size, network) => {
   return `  ${lilac('──')} ${bold(title)} ${lilac('─'.repeat(Math.max(0, size - width(title) - 8 - width(end))))}${end}`;
 };
 
+// A table with a dim heading row. `right` lists the columns set to the right, as numbers are.
+export function table(head, rows, right = []) {
+  const sizes = head.map((title, i) => Math.max(width(title), ...rows.map(row => width(row[i] ?? ''))));
+  const cell = (text, i) => (right.includes(i) ? ' '.repeat(sizes[i] - width(text)) + text : pad(text, sizes[i]));
+  const line = cells => `  ${cells.map((text, i) => cell(text ?? '', i)).join('  ').trimEnd()}`;
+  return [line(head.map(title => dim(title))), ...rows.map(line)].join('\n');
+}
+
 // A titled panel of label and value rows, the width of the terminal (60 to 100 columns).
 export function panel(title, rows, size = Math.max(60, Math.min(100, out.columns || 80)), network) {
   const label = Math.max(12, ...rows.filter(Boolean).map(([name]) => width(name) + 2));

@@ -3,6 +3,7 @@ rem nostra: mine, run a node, use the wallet and watch the live screen on the No
 rem   nostra mine <address>     mine to an address (with no address: mine to your wallet, or make one first)
 rem   nostra node [--public]    run a full node that helps the network, without mining
 rem   nostra wallet new         make a wallet (nostra wallet help lists the other wallet commands)
+rem   nostra tx <id>            look up one payment and check both of its signatures
 rem   nostra watch              the live screen of a node that's already running
 rem   nostra version
 rem Your chain is kept in %USERPROFILE%\nostra\data and your wallet in %USERPROFILE%\nostra\wallet.json.
@@ -42,6 +43,7 @@ goto collect
 if /i "%COMMAND%"=="mine" goto mine
 if /i "%COMMAND%"=="node" goto node
 if /i "%COMMAND%"=="wallet" goto wallet
+if /i "%COMMAND%"=="tx" goto tx
 if /i "%COMMAND%"=="watch" goto watch
 if /i "%COMMAND%"=="version" goto version
 if /i "%COMMAND%"=="--version" goto version
@@ -74,6 +76,10 @@ goto run
 
 :wallet
 node "%APP%\wallet.js"%ARGS%
+exit /b %errorlevel%
+
+:tx
+node "%APP%\wallet.js" tx%ARGS%
 exit /b %errorlevel%
 
 :watch

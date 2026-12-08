@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Faucet, GIFT, PER_VISITOR } from '../faucet.js';
 import { startNode } from '../node.js';
-import { home } from '../limits.js';
+import { home, visitor } from '../limits.js';
 import { Queue } from '../queue.js';
 import { REWARD_WAIT } from '../rules.js';
 import { balance, makeBlock, mine, mineMany, network, newChain, person } from './helpers.js';
@@ -52,7 +52,65 @@ test('one visitor can ask a few times a day', async () => {
   fill();
   for (let i = 0; i < PER_VISITOR; i++) await faucet.give(people[i].address, home(`2001:db8:1:2::${i}`)); // one home connection
   await assert.rejects(faucet.give(people[PER_VISITOR].address, home('2001:db8:1:2:9:9:9:9')), /day/);
-  await faucet.give(people[PER_VISITOR].address, home('2001:db8:1:3::1'));
+  await faucet.give(people[PER_VISITOR].address, home('2001:db8:1:300::1'));
+});
+
+test('a failed try never uses up the day: not the address’s turn, and not the visitor’s', async () => {
+  const chain = newChain(), queue = new Queue(chain), clock = { now: 0 };
+  let broken = true;
+  const submit = bytes => { if (broken) throw new Error('The node refused this.'); return queue.add(bytes); };
+  const faucet = new Faucet({ chain, queue, submit, keys: tap.keys, now: () => clock.now });
+  // Empty faucet: every try fails, however often it is asked.
+  for (let i = 0; i < PER_VISITOR + 2; i++) await assert.rejects(faucet.give(people[0].address, '1.1.1.1'), /empty/);
+  mineMany(chain, 3, { miner: tap.address }); mineMany(chain, REWARD_WAIT);
+  // Filled, but the node refuses the payment: still nothing counted.
+  for (let i = 0; i < PER_VISITOR + 2; i++) await assert.rejects(faucet.give(people[0].address, '1.1.1.1'), /refused/);
+  // Two at the same moment, and the first one fails: the second is not told "already had".
+  const both = await Promise.allSettled([faucet.give(people[1].address, '1.1.1.1'), faucet.give(people[1].address, '1.1.1.1')]);
+  assert.deepEqual(both.map(r => r.reason?.message), ['The node refused this.', 'The node refused this.']);
+  broken = false;
+  // Now it works: the same address and the same visitor get their full day's turns.
+  for (let i = 0; i < PER_VISITOR; i++) assert.equal((await faucet.give(people[i].address, '1.1.1.1')).amount, GIFT);
+  await assert.rejects(faucet.give(people[0].address, '9.9.9.9'), /This address already had/);
+  // The visitor's own limit is worded differently, so a wallet doesn't take the address as served.
+  const fourth = await faucet.give(people[3].address, '1.1.1.1').catch(error => error);
+  assert.match(fourth.message, /Your connection/); assert.doesNotMatch(fourth.message, /already had/);
+  assert.equal((await faucet.give(people[3].address, '2.2.2.2')).amount, GIFT, 'that address can still be served from elsewhere');
+});
+
+test('after a restart the chain still knows who had a gift today', async () => {
+  const { chain, queue, faucet, mineAll, fill } = setUp();
+  fill();
+  await faucet.give(people[0].address, '1.1.1.1');
+  mineAll();
+  // The node starts again: a new faucet with empty limits, on the same chain. Its blocks are a moment old.
+  const later = chain.now() + 60, clock = { now: 0 };
+  chain.now = () => later;
+  const restarted = new Faucet({ chain, queue, submit: bytes => queue.add(bytes), keys: tap.keys, now: () => clock.now });
+  await assert.rejects(restarted.give(people[0].address, '5.5.5.5'), /This address already had testnet N today/);
+  assert.equal((await restarted.give(people[1].address, '5.5.5.5')).amount, GIFT, 'someone else is served');
+  await assert.rejects(restarted.give(people[1].address, '6.6.6.6'), /already had/, 'also while that gift waits for its block');
+  mineAll();
+  clock.now = DAY - 120_000;
+  await assert.rejects(restarted.give(people[0].address, '5.5.5.5'), /already had/, 'not yet a day since the first gift');
+  clock.now = DAY;
+  assert.equal((await restarted.give(people[0].address, '5.5.5.5')).amount, GIFT, 'a day after the gift, it gets the next');
+});
+
+test('an IPv6 visitor is counted by home network (the first 56 bits), not by single address', () => {
+  const from = ip => visitor({ headers: { 'x-forwarded-for': `6.6.6.6, ${ip}` } });
+  assert.equal(from('2001:db8:1:2::1'), from('2001:db8:1:2:ffff:ffff:ffff:ffff'));
+  assert.equal(from('2001:DB8:1:2:0:0:0:7'), from('2001:db8:1:2::8'));
+  assert.equal(from('2001:db8:0:0:1::5'), from('2001:db8::2:0:0:9'));
+  assert.equal(from('2001:db8:1:2::1'), from('2001:db8:1:3::1'), 'a home may have 256 networks of its own');
+  assert.notEqual(from('2001:db8:1:200::1'), from('2001:db8:1:300::1'));
+  assert.notEqual(from('::1'), from('1::1'));
+  // An IPv4 visitor stays one visitor, also when it is written the IPv6 way.
+  assert.equal(from('::ffff:1.2.3.4'), from('1.2.3.4'));
+  assert.notEqual(from('::ffff:1.2.3.4'), from('::ffff:1.2.3.5'));
+  // What the visitor wrote in front is not trusted, and no address at all is this computer.
+  assert.equal(visitor({ headers: { 'x-forwarded-for': '9.9.9.9, 1.2.3.4' } }), 'visitor 1.2.3.4');
+  assert.equal(visitor({ headers: {} }), 'visitor on this computer');
 });
 
 test('the API gives coins, and describes the network for the testnet page', async t => {

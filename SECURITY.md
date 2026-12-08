@@ -1,6 +1,6 @@
 # Security
 
-Nostra is testnet software. Testnet N are worth nothing, and the code has had no outside review yet.
+Nostra is testnet software. Testnet N are for testing only, and the code has had no outside review yet.
 
 ## Reporting a problem
 
