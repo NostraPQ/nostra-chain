@@ -33,7 +33,8 @@ const HELP = () => [
   panel('NOSTRA WALLET', COMMANDS.map(([name, what]) => [`${RUN} ${name}`, what]), 80),
   '',
   panel('OPTIONS', [
-    ['--file <file>', `the wallet file (now ${options.file})`],
+    ['--file <file>', 'the wallet file, now:'],
+    ['', options.file],
     ['--api 4310', 'the API port of your node'],
     ['--fee <amount>', 'normally the lowest for the payment’s size'],
     ['--yes', 'send without asking, for scripts'],
@@ -41,9 +42,12 @@ const HELP = () => [
   ], 80),
 ].join('\n');
 
-const { values: options, positionals: [command, ...words] } = parseArgs({
+let parsed;
+try {
+  parsed = parseArgs({
   allowPositionals: true,
   options: {
+    help: { type: 'boolean', short: 'h', default: false }, // the same as the help command
     file: { type: 'string', default: process.env.NOSTRA_WALLET ?? 'wallet.json' },
     api: { type: 'string', default: '4310' }, // the port of your node's API
     network: { type: 'string', default: 'testnet' }, // or local, for trying things on one computer
@@ -52,7 +56,16 @@ const { values: options, positionals: [command, ...words] } = parseArgs({
     words: { type: 'boolean', default: false }, // export-backup: show the 24 words
     all: { type: 'boolean', default: false }, // history: every payment the node lists
   },
-});
+  });
+} catch (error) {
+  // A wrong option: one line with the fix, never a stack trace.
+  const text = String(error.message ?? error);
+  const unknown = text.match(/Unknown option '([^']+)'/), missing = text.match(/Option '([^' ]+)[^']*' argument missing/);
+  console.error(unknown ? `${RUN} doesn't know the option ${unknown[1]}.\nRun ${RUN} help to see the options.`
+    : missing ? `The option ${missing[1]} needs a value after it. Run ${RUN} help for examples.` : text);
+  process.exit(1);
+}
+let { values: options, positionals: [command, ...words] } = parsed;
 const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 // Every panel ends with the network's tag, such as TESTNET, so the amounts don't need to say it.
 const walletPanel = (title, rows) => panel(title, rows, undefined, options.network);
@@ -88,7 +101,7 @@ function readRecipient(input) {
 // --- The node -------------------------------------------------------------------------------------------------------
 async function api(path, body) {
   const response = await fetch(`http://127.0.0.1:${options.api}/api/${path}`, body && { method: 'POST', body: JSON.stringify(body) })
-    .catch(() => { throw new Error(`No node answers on port ${options.api}. Start one first (nostra node, or nostra mine), or choose another with --api.`); });
+    .catch(() => { throw new Error(`No node answers on port ${options.api}.\nStart one first (nostra node, or nostra mine), or choose another with --api.`); });
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
   return answer;
@@ -195,7 +208,7 @@ const commands = {
     console.log(walletPanel('NEW WALLET', [
       ['Address', bold(address)],
       ['Saved in', resolve(options.file)],
-      ['Locked with', 'your password (scrypt and AES-256-GCM)'],
+      ['Locked by', 'your password (scrypt and AES-256-GCM)'],
     ]));
     if (tty && await confirm(`\n  Show your 24 backup words now, to write them down? ${dim('[Y/n]')} `, true)) await showWords(entropyToPhrase(entropy));
     else console.log(`\n  ${amber('Write down your 24 backup words:')} ${RUN} export-backup --words`);
@@ -273,7 +286,7 @@ const commands = {
     const rows = shown.map(p => {
       const kind = p.kind === 'keyChange' ? 'key' : p.from === address && p.to === address ? 'self' : p.from === address ? 'out' : 'in';
       const sign = { out: amber('▲ sent    '), in: green('▼ received'), key: light('◆ new keys'), self: dim('● to self ') }[kind];
-      const value = kind === 'key' ? '—'.padStart(16) : `${kind === 'out' ? '−' : '+'}${toCoins(p.amount)}`.padStart(16);
+      const value = kind === 'key' ? '-'.padStart(16) : `${kind === 'out' ? '−' : '+'}${toCoins(p.amount)}`.padStart(16);
       const other = kind === 'out' ? `to ${short(p.to)}` : kind === 'in' ? `from ${short(p.from)}` : '';
       const fee = p.from === address ? dim(`fee ${toCoins(p.fee)}`) : '';
       const status = p.height ? dim(`#${p.height.toLocaleString('en-GB')}`) : amber('waiting');
@@ -321,7 +334,7 @@ const commands = {
     }
     console.log(walletPanel('BACKUP', [
       ['Saved in', bold(resolve(target))],
-      ['Locked with', 'the same password'],
+      ['Locked by', 'the same password'],
       ['Opens in', isVault(wallet) ? 'this wallet, or the Nostra wallet app (Restore, then Wallet file)' : 'this wallet'],
     ]));
     console.log(`  ${dim('Keep it on a USB stick or another computer. It is no use to anyone without the password.')}`);
@@ -358,7 +371,9 @@ commands.pay = async () => { options.yes = true; return commands.send(); }; // t
 commands.help = async () => console.log(HELP());
 
 try {
-  if (!Object.hasOwn(commands, command ?? '')) throw new Error(HELP());
+  if (options.help && !command) { console.log(HELP()); process.exit(0); }
+  if (options.help) command = 'help';
+  if (!Object.hasOwn(commands, command ?? '')) throw new Error(command ? `${RUN} doesn't know "${command}".\n\n${HELP()}` : HELP());
   await commands[command]();
 } catch (error) {
   console.error(error.message);

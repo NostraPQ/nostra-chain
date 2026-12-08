@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { HELP, addressFrom, banner, optionProblem, statusLine } from '../cli.js';
+
+const start = join(import.meta.dirname, '..', 'start.js');
+const run = (...args) => spawnSync(process.execPath, [start, ...args], { encoding: 'utf8', timeout: 20000, env: { ...process.env, NO_COLOR: '1' } });
+
+test('--help lists the commands and says it is a test network', () => {
+  const r = run('--help');
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /nostra mine/);
+  assert.match(r.stdout, /testnet software/);
+  assert.ok(!r.stdout.includes('—'));
+});
+test('an unknown option gets a clear message and exit 1', () => {
+  const r = run('--bogus');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /doesn't know the option --bogus/);
+});
+test('a missing value names the option', () => {
+  assert.match(optionProblem(new Error("Option '--threads <value>' argument missing")), /--threads needs a value/);
+});
+test('banner and status line carry the facts', () => {
+  const text = banner({ network: { name: 'Nostra testnet' }, version: '0.3.2', address: '0xabc', threads: 2, port: 1, api: 2, folder: '/x', public: false });
+  assert.match(text, /test network/);
+  assert.match(text, /2 threads/);
+  const line = statusLine({ height: 1204, peers: 1, uptime: 75, synced: true, mining: { hashrate: 1500, thisNode: 3, earned: '3000000000' } });
+  assert.match(line, /#1,204  synced  peers 1/);
+  assert.match(line, /1\.5 kH\/s/);
+  assert.match(line, /found 3  earned 30 N/);
+  assert.match(line, /up 1m15s/);
+  assert.ok(line.length <= 80, line);
+  const syncing = statusLine({ height: 29, peers: 1, uptime: 15, synced: false, sync: { work: '25', best: '100' }, mining: { hashrate: 86, thisNode: 0 } });
+  assert.match(syncing, /syncing 25%/);
+  assert.match(statusLine({ height: 84, peers: 1, synced: false, sync: { work: '4', best: '1000' } }), /syncing 0\.4%/);
+  assert.match(statusLine({ height: 0, peers: 0, miningPaused: true }), /#0  no peers yet  peers 0/);
+  for (const row of text.split('\n')) assert.ok(row.length <= 80, row);
+});
+test('help text has no em dash or emoji', () => {
+  assert.ok(!/[—\u{1F300}-\u{1FAFF}]/u.test(HELP));
+});
+
+const tool = (file, args, env = {}) => spawnSync(process.execPath, [join(import.meta.dirname, '..', file), ...args], { encoding: 'utf8', timeout: 20000, env: { ...process.env, NO_COLOR: '1', ...env } });
+const noTrace = r => assert.ok(!/\n\s+at |node:internal|ERR_PARSE_ARGS/.test(r.stdout + r.stderr), r.stderr);
+
+test('help fits 80 columns', () => {
+  for (const line of HELP.split('\n')) assert.ok(line.length <= 80, line);
+});
+test('an address after the options is read as the address to mine to', () => {
+  const r = run('--threads', '1', '0xdeadbeef');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /address .*isn't right/);
+  assert.ok(!/Unexpected argument/.test(r.stderr));
+  noTrace(r);
+});
+test('nostra node with an address says it does not mine', () => {
+  const r = tool('start.js', ['0x' + 'a'.repeat(64)], { NOSTRA_COMMAND: 'node' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /doesn't mine/);
+});
+test('two addresses or a stray word get a clear message', () => {
+  assert.throws(() => addressFrom(['0x1', '0x2']), /one address/);
+  assert.throws(() => addressFrom(['hello']), /doesn't know "hello"/);
+  assert.equal(addressFrom([], { mine: '0xabc' }), '0xabc');
+});
+test('wallet and watch take --help and explain a wrong option without a stack trace', () => {
+  for (const file of ['wallet.js', 'watch.js']) {
+    const help = tool(file, ['--help'], { NOSTRA_WALLET: '/nonexistent/wallet.json' });
+    assert.equal(help.status, 0, file);
+    noTrace(help);
+    const bad = tool(file, ['--bogus']);
+    assert.equal(bad.status, 1, file);
+    assert.match(bad.stderr, /doesn't know the option --bogus/);
+    noTrace(bad);
+  }
+});
+test('the copy follows the house rules', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const root = join(import.meta.dirname, '..', '..');
+  const files = ['README.md', 'chain/README.md', 'nostra', 'nostra.cmd', ...readdirSync(join(root, 'chain')).filter(f => f.endsWith('.js')).map(f => `chain/${f}`)];
+  for (const file of files) {
+    const text = readFileSync(join(root, file), 'utf8');
+    assert.ok(!text.includes('—'), `em dash in ${file}`);
+    assert.ok(!/no value|worth nothing|worthless|quantus/i.test(text), `banned phrase in ${file}`);
+  }
+});

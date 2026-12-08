@@ -10,15 +10,33 @@
 import { parseArgs } from 'node:util';
 import { startScreen } from './screen.js';
 
-const { values } = parseArgs({
+const HELP = `nostra watch: the live screen of a Nostra node that is already running.
+
+  nostra watch               the node on this computer (API port 4310)
+  nostra watch --api 4311    another API port, or host:port
+  nostra watch --plain       one plain line for each block and event
+  nostra watch --address 0x...   whose blocks to count (older nodes)
+
+It only reads the node's local API. Ctrl+C closes the screen, not the node.`;
+let parsed;
+try {
+  parsed = parseArgs({
   options: {
+    help: { type: 'boolean', short: 'h', default: false },
     api: { type: 'string', default: '127.0.0.1:4310' },
     address: { type: 'string' },
     plain: { type: 'boolean', default: false },
     frame: { type: 'string' },
     rows: { type: 'string' }, // with --frame: how tall the screen is
   },
-});
+  });
+} catch (error) {
+  const unknown = String(error.message).match(/Unknown option '([^']+)'/);
+  console.error(unknown ? `nostra watch doesn't know the option ${unknown[1]}. Run nostra watch --help to see the options.` : String(error.message));
+  process.exit(1);
+}
+const { values } = parsed;
+if (values.help) { console.log(HELP); process.exit(0); }
 const [host, port] = /^\d+$/.test(values.api) ? ['127.0.0.1', values.api] : values.api.split(':');
 if (!port || !/^[a-z0-9.-]+$/i.test(host)) {
   console.error('--api must be a port, like 4311, or host:port, like 127.0.0.1:4311.');

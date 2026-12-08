@@ -14,9 +14,18 @@ import { readPeer } from './peers.js';
 import { leaveScreen, splash, startScreen, wantsScreen } from './screen.js';
 import { NETWORKS } from './rules.js';
 import { openWallet, readWallet } from './wallet-file.js';
+import { GUIDE, HELP, addressFrom, banner, optionProblem, statusLine } from './cli.js';
+import { readFileSync } from 'node:fs';
 
 const SEED = 'nostra.sh:4300'; // the testnet's seed node, used when no --peer is given
-const { values } = parseArgs({
+const VERSION = JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8')).version;
+const argv = process.argv.slice(2);
+if (argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(0); }
+if (argv.includes('--version') || argv.includes('-v')) { console.log(`nostra ${VERSION}`); process.exit(0); }
+let parsed;
+try {
+  parsed = parseArgs({
+  allowPositionals: true, // one address to mine to, after the options too: nostra mine --threads 1 0x...
   options: {
     network: { type: 'string', default: 'testnet' }, // testnet, or local for trying things on one computer
     port: { type: 'string' }, // where other nodes connect: 4300 unless told otherwise
@@ -31,7 +40,13 @@ const { values } = parseArgs({
     site: { type: 'string' }, // a website that may read the API, like https://nostra.sh
     plain: { type: 'boolean', default: false }, // log lines instead of the live screen when mining
   },
-});
+  });
+  parsed.values.mine = addressFrom(parsed.positionals, { mine: parsed.values.mine, command: process.env.NOSTRA_COMMAND });
+} catch (error) {
+  console.error(optionProblem(error));
+  process.exit(1);
+}
+const { values } = parsed;
 const time = () => new Date().toTimeString().slice(0, 8);
 const say = message => console.log(`${time()}  ${message}`);
 const number = (name, text, max) => {
@@ -54,6 +69,7 @@ async function offerWallet(network) {
     if (await ask(`Mine to your wallet ${address.slice(0, 10)}…${address.slice(-4)}? [Y/n] `)) values.mine = address;
     return;
   }
+  console.log(GUIDE + '\n');
   if (!await ask('No address to mine to. Make a wallet now and mine to it? [Y/n] ')) return;
   const made = spawnSync(process.execPath, [join(import.meta.dirname, 'wallet.js'), 'new', '--file', file, '--network', network], { stdio: 'inherit' });
   if (made.status !== 0 || !existsSync(file)) throw new Error('No wallet was made, so the node starts without mining.');
@@ -82,7 +98,7 @@ try {
     try {
       decodeAddress(values.mine);
     } catch (error) {
-      throw new Error(`The address ${process.env.NOSTRA_LAUNCHER ? 'after nostra mine' : 'after --mine'} isn't right. ${error.message} Your wallet shows yours: ${process.env.NOSTRA_LAUNCHER ? 'nostra wallet address' : 'node wallet.js address'}`);
+      throw new Error(`The address ${process.env.NOSTRA_LAUNCHER ? 'after nostra mine' : 'after --mine'} isn't right.\n${error.message}\nYour wallet shows yours: ${process.env.NOSTRA_LAUNCHER ? 'nostra wallet address' : 'node wallet.js address'}`);
     }
   }
   for (const address of values.reserve) if (!isIP(address)) throw new Error('--reserve must be an IP address, like 203.0.113.7.');
@@ -106,13 +122,23 @@ try {
     site: values.site,
     threads,
   });
-  log(`Running on ${network.name} at block ${node.chain.tip.height}. API: http://127.0.0.1:${api}/api/status`);
-  if (values.public) log(`Other computers can connect on port ${port}. Open it in your router or firewall so they can reach it.`);
-  else if (values.network !== 'local') log(`Only this node connects out. To let other nodes connect to it too, start it with --public and open port ${port}.`);
+  if (!showScreen) console.log(banner({ network, version: VERSION, address: values.mine, threads, port, api, folder, public: values.public }));
+  log(`Running on ${network.name} at block ${node.chain.tip.height}. API on port ${api}.`);
+  if (values.public) log(`Other nodes can connect on port ${port}. Open it in your router or firewall.`);
+  else if (values.network !== 'local') log(`Outgoing connections only. To accept other nodes: --public, port ${port}.`);
   log(values.mine ? `Mining with ${threads} thread${threads === 1 ? '' : 's'}. Press Ctrl+C to stop.` : 'Press Ctrl+C to stop.');
   if (showScreen) {
     screen = await startScreen({ port: api, builtIn: true });
     early.splice(0).forEach(message => screen.nodeSays(message));
+  }
+  if (!showScreen) {
+    // Without the live screen: one status line every 15 seconds, read from the node's own API.
+    setInterval(async () => {
+      try {
+        const status = await (await fetch(`http://127.0.0.1:${api}/api/status`, { signal: AbortSignal.timeout(3000) })).json();
+        console.log(statusLine(status));
+      } catch {}
+    }, 15_000).unref();
   }
   // No other node after a while: say why, if we can tell (no internet, or the seed node not answering).
   let told = false;
@@ -133,7 +159,7 @@ try {
     screen = null;
     showScreen = false;
     await node.close();
-    say(`Stopped. The chain is saved in ${folder}, so the next start continues from here.`);
+    say(`Stopped. The chain is saved in ${folder}.`);
     process.exit(0);
   };
   process.once('SIGINT', stop).once('SIGTERM', stop);

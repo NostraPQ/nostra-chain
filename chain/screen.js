@@ -11,8 +11,10 @@ const QUIET = 20; // seconds after a node starts while its first peers connect: 
 
 // Whether start.js should draw the screen: in a real terminal, and not under systemd or asked for --plain. A node that
 // doesn't mine gets it too, without the miner's part.
+// A real terminal gets the screen. Under systemd the output is the journal, not a terminal, so isTTY already says no:
+// INVOCATION_ID and JOURNAL_STREAM aren't checked, because a terminal opened from a systemd session inherits them.
 export const wantsScreen = ({ plain }, env = process.env, stream = out) =>
-  !plain && Boolean(stream.isTTY) && !env.INVOCATION_ID && !env.JOURNAL_STREAM && env.TERM !== 'dumb';
+  !plain && Boolean(stream.isTTY) && env.TERM !== 'dumb';
 
 // Cuts a coloured line to a width without losing its colours (for a narrow window).
 const fit = (text, size) => {
@@ -193,7 +195,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
       ...WORD.map(line => bold(white(line))),
       '',
       light('post-quantum proof of work  ·  two signatures'),
-      `${state.network?.id ? `${tag(state.network.id)}  ` : ''}${dim(`${state.network?.id ?? 'nostra'}  ·  node v${state.network?.version ?? '?'}  ·  up ${s ? span(s.uptime ?? 0) : '—'}`)}`,
+      `${state.network?.id ? `${tag(state.network.id)}  ` : ''}${dim(`${state.network?.id ?? 'nostra'}  ·  node v${state.network?.version ?? '?'}  ·  up ${s ? span(s.uptime ?? 0) : '-'}`)}`,
     ];
     const side = size >= 64;
     const lines = [];
@@ -206,7 +208,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   // so it's an average, not a promise.
   function nextBlock(m) {
     const power = state.stats?.power ?? 0;
-    if (!m?.hashrate || !power) return dim('—');
+    if (!m?.hashrate || !power) return dim('-');
     const share = Math.min(1, m.hashrate / power);
     return `~${span(blockTime() / share)} ${dim(`(${share >= 0.995 ? '100' : (share * 100).toFixed(share < 0.1 ? 1 : 0)}% of network)`)}`;
   }
@@ -220,7 +222,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
       ['Peers', s.peers ? String(s.peers) : amber('0')],
       ['Status', status],
       ['Uptime', span(s.uptime ?? 0)],
-      ['Relayed', r ? `${bold(thousands(r.out))} ${dim('blocks sent')}  ${thousands(r.in)} ${dim('received')}` : dim('—')],
+      ['Relayed', r ? `${bold(thousands(r.out))} ${dim('blocks sent')}  ${thousands(r.in)} ${dim('received')}` : dim('-')],
       ['Public', s.public ? green('yes, others can connect') : dim('no (--public opens it)')],
       ['Difficulty', big(s.difficulty)],
       ['Network', rate(state.stats?.power ?? 0)],
@@ -243,12 +245,12 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
       ['Difficulty', big(s.difficulty)],
       ['Peers', s.peers ? String(s.peers) : amber('0')],
       ['Status', status],
-      ['This node', known ? `${bold(lilac(`★ ${thousands(m.thisNode ?? 0)}`))} found` : m ? `${bold(String(account?.mined?.count ?? 0))} blocks` : dim('—')],
-      ['Same address', known ? `${thousands(Math.max(0, m.blocks - (m.thisNode ?? 0)))} ${dim('by other nodes')}` : dim('—')],
-      ['Next block', known ? nextBlock(m) : dim('—')],
-      ['Earned', known ? `${coins(m.earned)} N` : account ? dim(`balance ${coins(account.balance)}`) : dim('—')],
-      ['Spendable', known ? `${bold(coins(m.spendable))} N` : account ? `${coins(account.spendable)} N` : dim('—')],
-      ['Next unlock', unlock ? `+${coins(unlock.amount)} at #${thousands(unlock.at)} ${dim(`(in ${unlock.in})`)}` : dim(known ? 'nothing waiting' : '—')],
+      ['This node', known ? `${bold(lilac(`★ ${thousands(m.thisNode ?? 0)}`))} found` : m ? `${bold(String(account?.mined?.count ?? 0))} blocks` : dim('-')],
+      ['Same address', known ? `${thousands(Math.max(0, m.blocks - (m.thisNode ?? 0)))} ${dim('by other nodes')}` : dim('-')],
+      ['Next block', known ? nextBlock(m) : dim('-')],
+      ['Earned', known ? `${coins(m.earned)} N` : account ? dim(`balance ${coins(account.balance)}`) : dim('-')],
+      ['Spendable', known ? `${bold(coins(m.spendable))} N` : account ? `${coins(account.spendable)} N` : dim('-')],
+      ['Next unlock', unlock ? `+${coins(unlock.amount)} at #${thousands(unlock.at)} ${dim(`(in ${unlock.in})`)}` : dim(known ? 'nothing waiting' : '-')],
       ['Network', rate(state.stats?.power ?? 0)],
       ['Waiting', `${thousands(s.waiting ?? 0)} payment${s.waiting === 1 ? '' : 's'}`],
       ['Last block', state.blocks[0] ? `${span(Date.now() / 1000 - state.blocks[0].time)} ago` : dim('none yet')],
@@ -392,7 +394,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   };
   // What the node itself says (built in): shown in the log, apart from what the screen already shows.
   const nodeSays = message => {
-    if (/^(Mined block \d+\.|Mining\. Press Ctrl\+C|Running on |Press Ctrl\+C)/.test(message)) return;
+    if (/^(Mined block \d+|Mining\. Press Ctrl\+C|Running on |Press Ctrl\+C)/.test(message)) return;
     if (/^No peers, mining paused/.test(message) || /^Peers found/.test(message)) return; // the screen has its own events
     note('node', dim(`· ${message}`));
   };

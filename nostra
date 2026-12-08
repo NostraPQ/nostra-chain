@@ -2,7 +2,7 @@
 # nostra: mine, run a node, use the wallet and watch the live screen on the Nostra testnet.
 #   nostra mine <address>     mine to an address (with no address: mine to your wallet, or make one first)
 #   nostra node [--public]    run a full node that helps the network, without mining (--public: others can connect; open port 4300)
-#   nostra wallet new         make a wallet (also: receive, balance, send, history, restore, export-backup; nostra wallet help)
+#   nostra wallet new         make a wallet (nostra wallet help lists the other wallet commands)
 #   nostra watch              the live screen of a node that's already running
 #   nostra version
 # Your chain is kept in ~/nostra/data and your wallet in ~/nostra/wallet.json, so an update never touches them.
@@ -45,18 +45,14 @@ run_node() {
 command="$1"
 [ $# -gt 0 ] && shift
 case "$command" in
-  mine)
-    case "$1" in
-      0x*) address="$1"; shift; run_node --mine "$address" "$@" ;;
-      *) run_node "$@" ;; # no address: it offers your wallet, or to make one
-    esac ;;
-  node) export NOSTRA_NO_OFFER=1; run_node "$@" ;;
+  mine) export NOSTRA_COMMAND=mine; run_node "$@" ;; # an address anywhere after mine; none: it offers your wallet
+  node) export NOSTRA_COMMAND=node NOSTRA_NO_OFFER=1; run_node "$@" ;;
   wallet) exec node "$APP/wallet.js" "$@" ;;
   watch) exec node "$APP/watch.js" "$@" ;;
   version|--version|-v) node -p "'nostra ' + require('$APP/package.json').version" ;;
   help|--help|-h|'')
-    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' ;;
+    node "$APP/start.js" --help ;;
   *)
-    echo "nostra doesn't know \"$command\". Try: nostra mine <address>, nostra node, nostra wallet new, nostra watch, nostra help"
+    echo "nostra doesn't know \"$command\". Run nostra help to see the commands." >&2
     exit 1 ;;
 esac

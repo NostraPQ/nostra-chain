@@ -1,8 +1,8 @@
 @echo off
 rem nostra: mine, run a node, use the wallet and watch the live screen on the Nostra testnet (Windows).
 rem   nostra mine <address>     mine to an address (with no address: mine to your wallet, or make one first)
-rem   nostra node               run a node without mining
-rem   nostra wallet new         make a wallet (also: address, balance, pay <address> <coins>, change-keys)
+rem   nostra node [--public]    run a full node that helps the network, without mining
+rem   nostra wallet new         make a wallet (nostra wallet help lists the other wallet commands)
 rem   nostra watch              the live screen of a node that's already running
 rem   nostra version
 rem Your chain is kept in %USERPROFILE%\nostra\data and your wallet in %USERPROFILE%\nostra\wallet.json.
@@ -29,7 +29,6 @@ if not exist "%NOSTRA_DATA%" mkdir "%NOSTRA_DATA%"
 
 set "COMMAND=%~1"
 if "%COMMAND%"=="" goto help
-set "FIRST=%~2"
 rem Everything after the command word, in ARGS.
 set "ARGS="
 shift
@@ -45,16 +44,21 @@ if /i "%COMMAND%"=="node" goto node
 if /i "%COMMAND%"=="wallet" goto wallet
 if /i "%COMMAND%"=="watch" goto watch
 if /i "%COMMAND%"=="version" goto version
+if /i "%COMMAND%"=="--version" goto version
+if /i "%COMMAND%"=="-v" goto version
 if /i "%COMMAND%"=="help" goto help
-echo nostra doesn't know "%COMMAND%". Try: nostra mine ^<address^>, nostra node, nostra wallet new, nostra watch, nostra help
+if /i "%COMMAND%"=="--help" goto help
+if /i "%COMMAND%"=="-h" goto help
+echo nostra doesn't know "%COMMAND%". Run nostra help to see the commands. 1>&2
 exit /b 1
 
 :mine
-rem nostra mine 0x... becomes --mine 0x...; with no address it offers your wallet, or to make one.
-if /i "%FIRST:~0,2%"=="0x" set ARGS=--mine%ARGS%
+rem An address can go anywhere after mine; with none, it offers your wallet, or to make one.
+set "NOSTRA_COMMAND=mine"
 goto run
 
 :node
+set "NOSTRA_COMMAND=node"
 set "NOSTRA_NO_OFFER=1"
 goto run
 
@@ -81,9 +85,5 @@ for /f "delims=" %%v in ('node -p "require(process.argv[1]).version" "%APP%\pack
 exit /b 0
 
 :help
-echo   nostra mine ^<address^>     mine to an address (with no address: mine to your wallet, or make one first)
-echo   nostra node [--public]    run a full node that helps the network, without mining (--public: others can connect; open port 4300)
-echo   nostra wallet new         make a wallet (also: receive, balance, send, history, restore, export-backup; nostra wallet help)
-echo   nostra watch              the live screen of a node that's already running
-echo   nostra version
+node "%APP%\start.js" --help
 exit /b 0

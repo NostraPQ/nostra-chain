@@ -92,7 +92,8 @@ export class Miner {
       const { height, id } = this.chain.add(concat(header, this.body)); // the node calls update() when this changes the chain
       this.mined.add(id);
       if (this.mined.size > KEEP_MINED) this.mined.delete(this.mined.values().next().value);
-      this.log(`Mined block ${height}.`);
+      // While catching up, the network is far ahead, so a block found on the old tip is soon replaced: say so.
+      this.log(this.chain.synced?.() === false ? `Mined block ${height} on an old tip while syncing (it won't count).` : `Mined block ${height}.`);
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       this.log(`A mined block was refused: ${error.message}`);

@@ -9,10 +9,10 @@ nostra mine <address>                            # mine testnet N (nostra wallet
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-**Testnet software.** Testnet N are worth nothing. Links between nodes are not encrypted yet, and the code has had
-no outside review. See [SECURITY.md](SECURITY.md).
+**Testnet software.** Links between nodes are not encrypted yet, and the code has had
+no outside review. Testnet N are for testing only.
 
-Version 0.3.1. Node.js 22 or later, nothing else.
+Version 0.3.2. Node.js 22 or later, nothing else.
 
 ## Two signatures on every payment
 
@@ -22,7 +22,7 @@ Every payment is signed twice, with two different kinds of maths:
 - **SLH-DSA-SHA2-128s** (FIPS 205), hash-based: its security rests on SHA-256 alone.
 
 A payment is valid only if both signatures are. Forging one means breaking both schemes at once. Both signatures
-cover the network name and its genesis id, so a payment signed for the testnet is worthless anywhere else.
+cover the network name and its genesis id, so a payment signed for the testnet is invalid on any other network.
 
 An address is `0x` and 64 hex characters: the SHA-256 fingerprint of the account's first pair of public keys. It is
 Nostra's own chain, not EVM. An account can change both keys later and keep its address.
@@ -38,14 +38,14 @@ Nostra's own chain, not EVM. An account can change both keys later and keep its 
 | Reward | 10 testnet N a block, spendable after 20 blocks |
 | Block size | 1 MB at most |
 | Payment sizes | 13,210 bytes with the public keys (an account's first payment), 11,258 bytes once the keys are on chain; key changes 13,206 or 15,158 |
-| Lowest fee | 0.0001 N for each 1,000 bytes. Blocks take the best fee per byte first, and every fee goes to the miner |
+| Lowest fee | 0.0001 coins for each 1,000 bytes. Blocks take the best fee per byte first, and every fee goes to the miner |
 | Confirmations | A connected node never rewrites more than 6 of its own blocks, so 7 confirmations are final |
 | Ports | 4300 for other nodes, 4310 for the local API (it only listens on `127.0.0.1`) |
 | Seed node | `nostra.sh:4300` |
 
-The mainnet reward schedule (halvings every 2,102,400 blocks, then 2 N a block forever) is in the code as
-`MAINNET_REWARD` and tested, but the testnet doesn't use it. The full consensus rules are in
-[docs/protocol.md](docs/protocol.md).
+The mainnet reward schedule (halvings every 2,102,400 blocks, then 2 coins a block forever) is in the code as
+`MAINNET_REWARD` and tested, but the testnet doesn't use it. The full consensus rules are on
+[docs.nostra.sh](https://docs.nostra.sh).
 
 ## Mine on the testnet
 
@@ -72,13 +72,13 @@ nostra mine
 ```
 
 `nostra mine` mines to your wallet; `nostra mine <address>` mines to any address. It joins the testnet through the
-seed node `nostra.sh:4300`, mines with all cores but one (`--threads 4` to change it), and keeps the chain in
+seed node `nostra.sh:4300`, mines with all cores but one (`nostra mine --threads 1` to use one), and keeps the chain in
 `~/nostra/data`. Ctrl+C stops it and the next start continues from there. If it stops because of an error, it starts
 again by itself after 10 seconds.
 
 In a terminal, mining shows a live screen right away, with a progress bar while it syncs: the Nostra mark, hashrate
 with a graph of the last 30 minutes, height, peers, difficulty, the expected time to your next block, payments
-waiting, N earned and spendable, the next reward to unlock, the block being mined, the newest blocks sliding into
+waiting, coins earned and spendable, the next reward to unlock, the block being mined, the newest blocks sliding into
 the chain, and a log where every block and event has its time. Blocks your node mined say **★ this node**; blocks
 from another node mining to the same address say **same address**. Add `--plain` for plain log lines (they're also
 used automatically under systemd or when the output goes to a file).
@@ -109,11 +109,10 @@ and uptime. On a server, the guide at [docs.nostra.sh](https://docs.nostra.sh) s
 
 ### Without the installer
 
-The same code runs straight from this repository, with nothing to install:
+The same code runs straight from the unpacked release, with nothing to install:
 
 ```sh
-git clone https://github.com/NostraPQ/nostra-chain.git
-cd nostra-chain/chain
+cd nostra-miner-0.3.2/chain
 node wallet.js new
 node start.js --mine <your address>
 ```
@@ -127,17 +126,14 @@ routes are listed in [chain/README.md](chain/README.md). To try it on one comput
 
 ## Run the tests
 
-From the repository folder:
+From the release folder:
 
 ```sh
 npm test
 ```
 
-130 tests, about 8 minutes. They cover the payment formats and both signatures, NIST's ACVP known answers for
-ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay across networks, double spends,
-reorganisations and the private-miner attack, difficulty, fees, the faucet, the API, the wallet commands, several
-nodes talking to each other on this computer (splits, bans, connection limits, a miner that is cut off and rejoins),
-and the live screen. The node tests use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first.
+This runs the command-line tests that ship with the release (help, options, addresses, status line and the copy).
+They take a few seconds and use no network. The node's full test suite lives with its source.
 
 ## Layout
 
@@ -145,7 +141,6 @@ and the live screen. The node tests use ports 4300 to 4400 on `127.0.0.1`, so st
 - `nostra`, `nostra.cmd`: the `nostra` command for Mac and Linux, and for Windows.
 - `vendor/`: the signature and hash code, copied unchanged from Paul Miller's noble libraries (MIT). See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-- `docs/protocol.md`: the consensus rules.
 
 ## Licence
 

@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-This is for testing. Testnet N are worth nothing, and nobody outside the team has checked the code.
+This is for testing: testnet N are for trying it out, and nobody outside the team has checked the code yet.
 
 ## Mine on the testnet
 
@@ -131,7 +131,7 @@ Press Ctrl+C in each window to stop. Blocks are saved in `data/local-<port>`, so
 
 A node started with `--mine` in a terminal draws a live screen: the Nostra mark, hashrate with a graph of the last 30
 minutes, height, peers, difficulty, whether it is synced or its mining is paused, the expected time to this node's
-next block at its share of the network, payments waiting, N earned and spendable, the next reward to unlock, a
+next block at its share of the network, payments waiting, coins earned and spendable, the next reward to unlock, a
 block being mined, the newest blocks sliding into the chain, and a log with the time of every block and event. Ctrl+C
 stops the node. With `--plain`, under systemd, or piped into a file, it prints plain log lines instead.
 
@@ -147,7 +147,7 @@ node watch.js                 # the node whose API is on port 4310
 node watch.js --api 4311      # another port
 ```
 
-`--address 0x…` shows the N that address mined, for a node older than 0.2.0-rc.2, which doesn't say which
+`--address 0x…` shows the mined coins of that address, for a node older than 0.2.0-rc.2, which doesn't say which
 address it mines to. `--frame 80` prints one screen, 80 columns wide, and stops. Colour follows the terminal
 (`NO_COLOR=1` turns it off).
 
@@ -163,7 +163,7 @@ node wallet.js new --file faucet.json
 node start.js --faucet faucet.json --mine $(node wallet.js address --file faucet.json)
 ```
 
-The mining can also happen on another computer, as long as the rewards go to the faucet's address. Each request gives 2 N. An address can ask once a day, and a visitor three times. IP addresses are never saved: they're scrambled with a random key, kept in memory for about a day, and forgotten when the node stops.
+The mining can also happen on another computer, as long as the rewards go to the faucet's address. Each request gives 2 coins. An address can ask once a day, and a visitor three times. IP addresses are never saved: they're scrambled with a random key, kept in memory for about a day, and forgotten when the node stops.
 
 Behind a web server, such as Caddy, the faucet reads the visitor from the `X-Forwarded-For` header. Without that header, everyone shares the same three requests a day.
 
@@ -186,7 +186,7 @@ Behind a web server, such as Caddy, the faucet reads the visitor from the `X-For
 | `wallet.js` | `--file` | The wallet file. It's encrypted with your password | `wallet.json` |
 | | `--api` | Which node to use | 4310 |
 | | `--network` | Must be the same as the node's | `testnet` |
-| | `--fee` | The fee, in N | The lowest for the payment's size |
+| | `--fee` | The fee, in coins | The lowest for the payment's size |
 
 For scripts, the wallet also reads the password from `NOSTRA_PASSWORD`. `NOSTRA_DATA` changes the folder that holds the chain, and `NOSTRA_WALLET` the wallet file (the `nostra` command sets both inside `~/nostra`).
 
@@ -194,7 +194,7 @@ If a node can't start, it says why in plain words: a Node.js older than 22, a po
 
 ## API
 
-Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100,000,000. Times are seconds since 1970. Errors look like `{ "error": "..." }`. Web pages can read it only from `localhost`, or from the website set with `--site`.
+Amounts and difficulty are strings. Amounts are in the smallest unit: 1 coin is 100,000,000. Times are seconds since 1970. Errors look like `{ "error": "..." }`. Web pages can read it only from `localhost`, or from the website set with `--site`.
 
 | Request | Answer |
 |---|---|
@@ -231,7 +231,7 @@ Each starts with a version byte that sets its form and size. Every form has both
 | 3 | A key change: new keys for the same address, signed by both current keys | 13,206 bytes |
 | 4 | A key change that carries the first keys, for an account that never paid | 15,158 bytes |
 
-The lowest fee a node takes is priced by size: 0.0001 N for each 1,000 bytes, rounded up. When blocks are full, the best fee per byte goes first. Every fee goes to the miner.
+The lowest fee a node takes is priced by size: 0.0001 coins for each 1,000 bytes, rounded up. When blocks are full, the best fee per byte goes first. Every fee goes to the miner.
 
 From the block that holds a key change, anything signed by the old keys is refused. Each key change says which key generation it replaces, and it uses the same counter as payments, so it can't be sent twice. A node takes no other payment from an account while its key change waits.
 
