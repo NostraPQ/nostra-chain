@@ -19,7 +19,7 @@ smallest amount: 1 N = 100,000,000 units.
 
 `easiest = 2^256 / startWork - 1`. No target may be above it.
 
-Mainnet isn't defined yet. Its reward schedule is (section 8).
+Mainnet isn't defined yet: it has no genesis block and no start time. Its reward rule is decided (section 8).
 
 ## 2. Addresses
 
@@ -192,11 +192,26 @@ else:           era = floor((height - 1) / halving)
 | | first | halving | tail |
 |---|---|---|---|
 | Testnet | 10 N | none | none |
-| Mainnet (decided 5 Dec 2026, not yet live) | 118.91171993 N (11,891,171,993 units) | 2,102,400 blocks (4 years of 60 s) | 2 N |
 
-On mainnet the halvings would make about 500 million N if they ran forever. In the seventh era (from block
-12,614,401) the halved reward, 1.86 N, is below 2, so from there every block pays 2 N forever: about 1 million
-N a year. About 492.2 million N are mined before the tail starts. All fees go to the miner, and none are burned.
+On the testnet all fees go to the miner, and none are burned.
+
+### Mainnet (decided, not yet live)
+
+No network runs this rule yet, and this version's code doesn't hold it.
+
+| | |
+|---|---|
+| Supply | Capped at 1,000,000,000 coins. A quarter of every block reward is burned, so the cap is never reached |
+| Two halves | 500 million held for $NOSTRA holders through the bridge, at 2 $NOSTRA for 1 coin. 500 million mined |
+| Block reward | Starts at 118.91171993 coins (11,891,171,993 units) a block. A block about every 60 seconds |
+| Halving | Every 2,102,400 blocks (4 years). The reward keeps halving |
+| Tail reward | None |
+| Burn | A quarter of every block reward is burned: it is paid to no address. Three quarters go to the miner |
+| Fees | All go to the miner. Fees are never burned |
+| Mining | scrypt, with a planned switch to RandomX after the mainnet starts |
+
+`MAINNET_REWARD` in this version's `chain/rules.js` is an older draft: the same first reward and halving, a tail of
+2 coins a block, and no burn. No network uses it. The code for the rule in the table comes with a later release.
 
 ## 9. Node rules (not consensus)
 

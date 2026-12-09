@@ -64,9 +64,24 @@ Nostra's own chain, not EVM. An account can change both keys later and keep its 
 | Ports | 4300 for other nodes, 4310 for the local API (it only listens on `127.0.0.1`) |
 | Seed node | `nostra.sh:4300` |
 
-The mainnet reward schedule (halvings every 2,102,400 blocks, then 2 N a block forever) is in the code as
-`MAINNET_REWARD` and tested, but the testnet doesn't use it. The full consensus rules are in
-[docs/protocol.md](docs/protocol.md).
+The full consensus rules are in [docs/protocol.md](docs/protocol.md).
+
+## Mainnet
+
+The mainnet isn't live yet. Its reward rule is decided, and the testnet doesn't use it:
+
+- **Supply:** capped at 1,000,000,000 coins. A quarter of every block reward is burned, so the cap is never
+  reached. There is no tail reward.
+- **Two halves:** 500 million held for $NOSTRA holders through the bridge, at 2 $NOSTRA for 1 coin, and 500 million
+  mined.
+- **Block reward:** starts at about 119 coins a block and halves every 2,102,400 blocks (4 years). Three quarters
+  of every reward go to the miner and a quarter is burned.
+- **Fees:** all go to the miner. Fees are never burned.
+- **Mining:** scrypt, with a planned switch to RandomX after the mainnet starts.
+
+`MAINNET_REWARD` in this version's `chain/rules.js` is an older draft of that rule: the same first reward and
+halving, a tail of 2 coins a block, and no burn. No network uses it. The code for the rule above comes with a
+later release.
 
 ## Mine on the testnet
 
