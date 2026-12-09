@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { HELP, addressFrom, banner, optionProblem, statusLine } from '../cli.js';
+
+// Other projects' names the copy must never use. Only their SHA-256 hashes are kept, so this public file doesn't
+// spell them either. Each entry: the name's length in letters, and the hash of the name in lower case.
+const BANNED_NAMES = [[7, '4810da9cba9a8d595cea669554afaf78af4b4cd045f6547af01fef68462d371e']];
+const namesAnother = text => (text.toLowerCase().match(/[a-z]+/g) ?? []).some(word => BANNED_NAMES.some(([n, hash]) => {
+  for (let i = 0; i + n <= word.length; i++) if (createHash('sha256').update(word.slice(i, i + n)).digest('hex') === hash) return true;
+  return false;
+}));
 
 const start = join(import.meta.dirname, '..', 'start.js');
 const run = (...args) => spawnSync(process.execPath, [start, ...args], { encoding: 'utf8', timeout: 20000, env: { ...process.env, NO_COLOR: '1' } });
@@ -108,6 +117,7 @@ test('the copy follows the house rules', async () => {
   for (const file of files) {
     const text = readFileSync(join(root, file), 'utf8');
     assert.ok(!text.includes('—'), `em dash in ${file}`);
-    assert.ok(!/no value|worth nothing|worthless|quantus/i.test(text), `banned phrase in ${file}`);
+    assert.ok(!/no value|worth nothing|worthless/i.test(text), `banned phrase in ${file}`);
+    assert.ok(!namesAnother(text), `another project's name in ${file}`);
   }
 });

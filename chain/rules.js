@@ -94,7 +94,7 @@ const TESTNET_CHECKPOINTS = {
 const TESTNET_MIN_WORK = 50_589_766n;
 
 export const NETWORKS = {
-  testnet: network('Nostra testnet', 'nostra-testnet-1', 60, 2048n, START, { pauseAlone: true, checkpoints: TESTNET_CHECKPOINTS, minWork: TESTNET_MIN_WORK }), // the public test network: see docs/testnet.md
+  testnet: network('Nostra testnet', 'nostra-testnet-1', 60, 2048n, START, { pauseAlone: true, checkpoints: TESTNET_CHECKPOINTS, minWork: TESTNET_MIN_WORK }), // the public test network
   local: network('Nostra on this computer', 'nostra-local', 5, 100n, START), // quick blocks, for trying it on one computer
   instant: network('Nostra test', 'nostra-instant', 60, 1n, START), // for the automatic tests
 };
