@@ -43,6 +43,15 @@ test('the API answers everything the explorer and wallet app need', async t => {
     features: { keyChange: true, keysOnce: true },
   });
 
+  // The leaderboard: blocks by address between two times. The helpers' miner found the 20 blocks after Ana's.
+  const now = Math.floor(Date.now() / 1000);
+  const board = (await get(`/miners?from=${now - 3600}&to=${now + 3600}`)).body;
+  assert.deepEqual([board.from, board.to, board.blocks, board.total], [now - 3600, now + 3600, 21, 2]);
+  assert.deepEqual(board.miners.map(row => [row.address, row.blocks, row.earned]), [[person('miner').address, 20, String(20n * REWARD)], [ana.address, 1, String(REWARD)]]);
+  assert.deepEqual(Object.keys(board.miners[0]), ['address', 'blocks', 'earned', 'first', 'last']);
+  assert.equal((await get(`/miners?from=${now - 3600}&to=${now + 3600}&limit=1`)).body.miners.length, 1);
+  assert.equal((await get(`/miners?from=${now - 9000}&to=${now - 3600}`)).body.blocks, 0);
+
   const payment = pay(ana, ben, { amount: 2n * COIN });
   const { code, body: { id } } = await post({ payment: toHex(payment) });
   assert.equal(code, 200);
@@ -85,6 +94,11 @@ test('wrong requests get a plain error, and the node carries on', async t => {
   for (const path of ['/blocks/0', '/blocks/99', '/blocks/constructor', '/payments/00', '/nothing', '/', '/%']) assert.equal((await get(path)).code, 404, path);
   for (const path of ['/accounts/0xwrong', '/accounts/%ff', '/blocks?limit=0', '/blocks?limit=1e9', '/blocks?before=-1', '/blocks?before=x']) {
     assert.equal((await get(path)).code, 400, path);
+  }
+  for (const path of ['/miners', '/miners?from=1', '/miners?from=5&to=5', '/miners?from=9&to=1', '/miners?from=x&to=9', '/miners?from=-5&to=9', '/miners?from=1.5&to=9', `/miners?from=1&to=${36 * 86400}`, '/miners?from=1&to=99999999999']) {
+    const answer = await get(path);
+    assert.equal(answer.code, 400, path);
+    assert.match(answer.body.error, /from and to/);
   }
   assert.equal((await get('/status', { method: 'DELETE' })).code, 404);
   const huge = await post('x'.repeat(5_000_000)).catch(() => ({ code: 413 }));

@@ -20,6 +20,7 @@ Options for mine and node
   --plain                 log lines and a status line, no live screen
   --public                let other nodes connect in (open port 4300)
   --places <n>            how many nodes may connect in (default 64)
+  --reward <0x...>        announce an address for node rewards
   --peer <host:port>      a node to join (default: nostra.sh:4300)
   --port <n>              port for other nodes (default 4300)
   --api <n>               local API port (default 4310)
@@ -35,12 +36,13 @@ Examples
 
 Ctrl+C stops the node. The chain is saved, so the next start continues.`;
 
-export const banner = ({ network, version, address, threads, port, api, folder, public: open }) => [
+export const banner = ({ network, version, address, reward, threads, port, api, folder, public: open }) => [
   '',
   `  ${bold(lilac('NOSTRA'))}  ${dim(`miner and node v${version}`)}`,
   `  ${dim('Network'.padEnd(10))}${network.name} (test network)`,
   `  ${dim('Mining'.padEnd(10))}${address ? `${threads} thread${threads === 1 ? '' : 's'}` : 'off (full node only)'}`,
   ...(address ? [`  ${dim('Rewards'.padEnd(10))}${address}`] : []),
+  ...(reward ? [`  ${dim('Announces'.padEnd(10))}${reward}`] : []),
   `  ${dim('Ports'.padEnd(10))}nodes ${port}${open ? ' (public)' : ' (this computer only)'}, API ${api}`,
   `  ${dim('Data'.padEnd(10))}${folder}`,
   `  ${dim('Stop'.padEnd(10))}Ctrl+C`,

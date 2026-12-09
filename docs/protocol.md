@@ -207,9 +207,9 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
 - **Queue:** at most 1,000 waiting, 10 per sender, counters in order. Best fee per byte first; when full, a better fee
   per byte pushes out the cheapest last payment of another sender. No payments from an account while its key change
   waits, and no key change while its payments wait. Blocks are filled by bytes.
-- **Peers:** messages are `type (1) || length (4) || body`. Types: 1 hello (genesis id 32, chain work 32, random 8),
+- **Peers:** messages are `type (1) || length (4) || body`. Types: 1 hello (genesis id 32, chain work 32, mark 3, level 1, random 4),
   2 get headers (up to 64 ids), 3 headers (up to 500), 4 get block (id), 5 block (at most 1,000,000), 6 payment (at most
-  15,158), 7 tip (work 32). A node asks for headers first and downloads blocks only from a chain with more work. While catching up it
+  15,158), 7 tip (work 32), 8 about (version 3, flags 1, reward address 32). A node asks for headers first and downloads blocks only from a chain with more work. While catching up it
   asks for up to 16 blocks ahead of the one it is checking; the answers must come back in the order asked.
   A node that breaks a rule is disconnected and banned for a day (nodes on the same computer only disconnected).
   At most 64 incoming connections (`--places` changes it), 3 from one visitor on a public node. Addresses given with `--reserve` (and the IP
@@ -217,11 +217,27 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   out the incoming node that has gone longest without sending anything useful (a new header, block or payment; tip
   announcements don't count), if that is more than 60 seconds. When more than half the places are taken, incoming
   nodes that sent nothing useful for 15 minutes are dropped.
+- **Hello and about (from 0.3.4):** a hello is always 72 bytes. Up to 0.3.3 its last 8 bytes were a random number,
+  there so a node notices a connection to itself, and a node of those versions bans whoever sends a type above 7. From
+  0.3.4 the 8 bytes are the mark `NST` (0x4e 0x53 0x54), a level, and 4 random bytes. Level 1 and up means "I take
+  type 8". A node sends `about` once, right after hello, and only to a node whose hello has the mark and a level of
+  1 or more. `about` is the node's version (3 bytes: 0, 3, 4), flags (1: other nodes can connect, 2: it mines) and the
+  address its owner gave with `--reward` (zeros for none). The first `about` on a connection counts, later ones are
+  ignored, and one of another size gets the sender dropped. Nothing in it is signed.
+- **Node count (a node started with `--count-nodes`):** about every 10 minutes it asks each node that announced a
+  reward address for one block, picked at random from its best chain at least 6 blocks under the tip, and compares
+  the answer with its own copy. Each minute it adds a minute to every address whose node was connected at both ends
+  of it, reports as much chain work as this node (3 blocks of slack) and passed its last check. One IPv4 address or
+  IPv6 /56 counts for one reward address at a time, the first that connected. An address gets a line after 10
+  counted minutes, at most 10,000 lines. The file `nodes.json` holds, for each address, first seen, last seen,
+  seconds, longest run, version and when it reached 72 hours. No IP address or port is written or shown. With
+  `--count-from <time>` no time before that moment counts and no address gets a line before it; a node that was
+  already connected and checked counts from that moment itself.
 - **Payments from nodes:** at most 20 a second from one node (a burst of 200 is allowed), the rest ignored. A payment
   whose signatures fail is remembered by the hash of all its bytes, so a repeat costs no new check (the memory is
   cleared when the chain changes). A node that sends 5 payments with bad signatures is banned for a day.
 - **API:** request bodies at most 64 KB; per visitor and minute: 60 payments or key changes, 120 work requests, 20 work
-  answers, 120 searches, 60 signed-payment reads. Faucet: one gift a day for each address, three a day for each visitor, and 20 faucet requests a minute. After a
+  answers, 120 searches, 60 signed-payment reads, 60 reads of the node count, 60 of the miners' list. Faucet: one gift a day for each address, three a day for each visitor, and 20 faucet requests a minute. After a
   restart the node reads from the chain which addresses had a gift in the last day.
 
 ## 10. Checks of the signature code

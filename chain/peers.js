@@ -3,9 +3,10 @@
 // A message is: type 1 | length 4 | content. A node first asks for headers, which are small but prove the
 // mining work. It only downloads blocks from a chain with more work than its own, so nobody can fill its
 // disk or memory cheaply. Anyone who breaks these rules is disconnected.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { connect, createServer } from 'node:net';
 import { setImmediate as breathe } from 'node:timers/promises';
+import { decodeAddress, encodeAddress } from './address.js';
 import { blockId, decodeHeader, HEADER_SIZE } from './block.js';
 import { concat, fromHex, fromNumber, toHex, toNumber } from './bytes.js';
 import { workOf } from './difficulty.js';
@@ -22,7 +23,7 @@ export function readPeer(text) {
   if (!port || Number(port) < 1 || Number(port) > 65535) throw new Error('--peer must be a port, or an address like node.example.org:4300.');
   return { host, port: Number(port) };
 }
-export const TYPES = { hello: 1, getHeaders: 2, headers: 3, getBlock: 4, block: 5, payment: 6, tip: 7 };
+export const TYPES = { hello: 1, getHeaders: 2, headers: 3, getBlock: 4, block: 5, payment: 6, tip: 7, about: 8 };
 
 const MAX_LOCATOR = 64;
 const MAX_HEADERS = 500; // in one message
@@ -39,14 +40,42 @@ const ALONE_AFTER = 2 * 60_000; // with no other node for this long, a node no l
 const CATCH_UP = 10 * 60_000; // ... until it has caught up with the nodes it finds again, or this long after
 const SLACK = 3n; // blocks of work another node may be ahead before this node counts as behind: a new block is announced a moment before it arrives
 const LIMITS = {
-  [TYPES.hello]: 72, // blockchain 32 | work 32 | random number 8
+  [TYPES.hello]: 72, // blockchain 32 | work 32 | mark 3 | level 1 | random number 4
   [TYPES.getHeaders]: MAX_LOCATOR * 32,
   [TYPES.headers]: MAX_HEADERS * HEADER_SIZE,
   [TYPES.getBlock]: 32,
   [TYPES.block]: MAX_BLOCK_SIZE, // empty means "I don't have it"
   [TYPES.payment]: MAX_PAYMENT_SIZE,
   [TYPES.tip]: 32, // how much work our chain has
+  [TYPES.about]: 36, // version 3 | flags 1 | reward address 32
 };
+
+// Versions up to 0.3.3 ban a node that sends a message type they don't know, and they only take a hello of 72 bytes.
+// So a hello never changes its size. Its last 8 bytes were a random number, there so a node notices a connection to
+// itself, and older versions only compare it with their own. Newer versions say in it what they understand:
+// "NST", then a level, then 4 random bytes. Level 1 and up: the node takes `about`. A node only sends a message to
+// a node whose hello shows a level that has it, so an older node never gets a type it would ban for.
+const MARK = Buffer.from('NST');
+const LEVEL = 1;
+const FLAGS = { open: 1, mining: 2 };
+
+// What a node says about itself after hello: its version, whether other nodes can connect to it, whether it mines,
+// and the address its owner chose for node rewards (zeros for none). Nothing here is signed or checked: an address
+// is only shown in the node count (nodes.js), and whoever wants a reward has to prove the address is theirs.
+export function encodeAbout({ version = '0.0.0', open = false, mining = false, reward } = {}) {
+  const numbers = String(version).split('.').slice(0, 3).map(part => Math.min(255, parseInt(part, 10) || 0));
+  while (numbers.length < 3) numbers.push(0);
+  return concat(numbers, [(open ? FLAGS.open : 0) | (mining ? FLAGS.mining : 0)], reward ? decodeAddress(reward) : new Uint8Array(32));
+}
+export function decodeAbout(body) {
+  const reward = body.subarray(4, 36);
+  return {
+    version: `${body[0]}.${body[1]}.${body[2]}`,
+    open: Boolean(body[3] & FLAGS.open),
+    mining: Boolean(body[3] & FLAGS.mining),
+    reward: reward.some(byte => byte) ? encodeAddress(reward) : null,
+  };
+}
 
 const cheat = reason => new Refused(reason, { cheat: true });
 const size = (body, wanted) => {
@@ -92,8 +121,8 @@ const plain = address => (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address) ? address
 //   (a new header, block or payment), if that is longer than `grace`. A tip announcement alone doesn't count.
 // - When more than half the places are taken, nodes that sent nothing useful for `idle` are dropped.
 export class Peers {
-  constructor({ chain, queue, submit, port, peers = [], log = () => {}, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, maxPerHome = open ? 3 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {} }) {
-    Object.assign(this, { chain, queue, submit, port, log, retry, keepalive, patience, batch, maxInbound, open, maxPerHome, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers });
+  constructor({ chain, queue, submit, port, peers = [], log = () => {}, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, maxPerHome = open ? 3 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false }) {
+    Object.assign(this, { chain, queue, submit, port, log, retry, keepalive, patience, batch, maxInbound, open, maxPerHome, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal });
     // A node that just started doesn't know what happened while it was off, or whether it was mining alone before:
     // it counts as caught up only once it has caught up with the nodes it finds.
     this.chain.alone = true;
@@ -103,7 +132,8 @@ export class Peers {
     // home -> when the ban ends. Nodes on this computer aren't banned unless asked, so tests and local setups recover.
     this.bans = new Map();
     this.strikes = new Map(); // home -> payments with bad signatures it sent
-    this.self = randomBytes(8);
+    this.self = Buffer.concat([MARK, Buffer.from([LEVEL]), randomBytes(4)]);
+    this.about = encodeAbout({ ...about, open });
     this.connections = new Set();
     this.relayed = { in: 0, out: 0 }; // blocks downloaded from peers, and blocks sent to peers that asked, since the start
     this.dials = new Set(peers);
@@ -154,6 +184,7 @@ export class Peers {
       setInterval(() => this.dropSilent(), Math.min(1000, this.patience)),
       setInterval(() => this.watchAlone(), Math.min(1000, this.aloneAfter / 4)),
     ];
+    if (this.checkEvery) this.timers.push(setInterval(() => this.spotCheck(), Math.min(1000, this.checkEvery / 10)));
   }
 
   dial(to) {
@@ -312,7 +343,11 @@ export class Peers {
         if (entry?.place !== undefined) this.relayed.out++;
         return this.send(peer, TYPES.block, entry?.place === undefined ? undefined : this.chain.store.read(entry.place));
       }
-      case TYPES.block: return this.takeBlock(peer, body);
+      case TYPES.block: return peer.check ? this.takeCheck(peer, body) : this.takeBlock(peer, body);
+      case TYPES.about:
+        size(body, 36);
+        peer.about ??= decodeAbout(body); // what it said first stays for this connection
+        return undefined;
       case TYPES.payment:
         if (!this.takeToken(peer)) return undefined;
         try {
@@ -340,6 +375,8 @@ export class Peers {
     peer.ready = true;
     this.onPeers();
     peer.work = toNumber(body.subarray(32, 64));
+    peer.level = MARK.equals(body.subarray(64, 67)) ? body[67] : 0; // 0: a version that only knows types 1 to 7
+    if (peer.level >= 1) this.send(peer, TYPES.about, this.about);
     for (const payment of this.queue.pick()) this.send(peer, TYPES.payment, payment.bytes);
     this.sync(peer);
   }
@@ -352,7 +389,7 @@ export class Peers {
   }
 
   sync(peer) {
-    if (peer.sync || peer.far || peer.work <= this.chain.tip.work) return;
+    if (peer.sync || peer.check || peer.far || peer.work <= this.chain.tip.work) return;
     peer.sync = { last: null, ids: [], next: 0, asked: [] }; // `asked`: blocks asked for and not here yet, in order
     // Some of our newest blocks, then fewer and fewer, back to the start.
     const ids = [];
@@ -441,6 +478,65 @@ export class Peers {
     peer.useful = Date.now();
     this.nextBlock(peer);
   }
+
+  // --- The node count (nodes.js), on a node started with --count-nodes ------------------------------
+
+  // Whether a node says its chain has about as much work as ours. Its word alone: the spot check is the proof.
+  caughtUp(peer) { return peer.work + SLACK * workOf(this.chain.nextTarget(this.chain.tip)) >= this.chain.tip.work; }
+
+  // Every `checkEvery` or so, each node that announced a reward address is asked for one block, picked at random
+  // from the part of our chain that no longer changes, and its answer is compared with our copy. A real node answers
+  // without noticing. A script that only says hello can't. It waits while blocks are being fetched from that node,
+  // and nothing is fetched from it until the answer is here, so the answer can't be mixed up with another block.
+  spotCheck() {
+    const now = Date.now();
+    const { height } = this.chain.tip;
+    const settled = height - this.chain.network.maxReorg;
+    const most = settled >= 1 ? settled : height;
+    if (most < 1) return;
+    for (const peer of this.connections) {
+      if (!peer.ready || !peer.about?.reward || peer.sync || peer.check || now < (peer.nextCheck ?? 0) || !this.caughtUp(peer)) continue;
+      peer.check = this.chain.best[randomInt(1, most + 1)].id;
+      this.ask(peer, TYPES.getBlock, fromHex(peer.check));
+    }
+  }
+
+  // A wrong or empty answer is not breaking a rule: the count for that address stops, and it's asked again sooner.
+  takeCheck(peer, body) {
+    const entry = this.chain.entries.get(peer.check);
+    const ours = entry?.place === undefined ? null : this.chain.store.read(entry.place);
+    const now = Date.now();
+    peer.check = null;
+    peer.asked = 0;
+    peer.checked = Boolean(ours) && body.length > 0 && body.equals(ours);
+    peer.nextCheck = now + (peer.checked ? this.checkEvery * (0.5 + Math.random() * 0.75) : this.checkEvery / 10);
+    if (peer.checked) peer.useful = now; // it holds the chain, so it isn't dropped as idle when the node is crowded
+    this.sync(peer); // an announcement may have come while waiting
+  }
+
+  // The reward addresses that count right now, each with the version of the node that announced it: the node is
+  // connected, says it has caught up, and passed its last spot check. A home (one IPv4 address, or one IPv6 /56)
+  // counts for one address at a time: the one its first connection announced. Nodes on this computer aren't held to
+  // that unless asked, so local setups work. Homes are only looked at here, and never kept.
+  counted() {
+    const homes = new Map(); // home -> the address it counts for
+    const found = new Map(); // address -> version
+    for (const peer of this.connections) { // in the order they connected
+      const reward = peer.ready && peer.about?.reward;
+      if (!reward) continue;
+      const address = plain(peer.socket.remoteAddress ?? '');
+      if (this.oneLocal || !LOOPBACK.test(address)) {
+        const from = home(address);
+        if (!homes.has(from)) homes.set(from, reward);
+        if (homes.get(from) !== reward) continue;
+      }
+      if (peer.checked && this.caughtUp(peer)) found.set(reward, peer.about.version);
+    }
+    return found;
+  }
+
+  // Connected nodes that announced no reward address: older versions, or nodes started without --reward.
+  get unnamed() { return [...this.connections].filter(peer => peer.ready && !peer.about?.reward).length; }
 
   async close() {
     this.closed = true;

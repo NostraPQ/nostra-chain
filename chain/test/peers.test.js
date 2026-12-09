@@ -115,6 +115,7 @@ test('bad messages get the sender dropped, and the node carries on', async t => 
     'headers nobody asked for': encodeMessage(TYPES.headers, new Uint8Array(HEADER_SIZE)),
     'a short request': encodeMessage(TYPES.getBlock, new Uint8Array(3)),
     'a short tip': encodeMessage(TYPES.tip, new Uint8Array(3)),
+    'a short about': encodeMessage(TYPES.about, new Uint8Array(3)),
     'half an id': encodeMessage(TYPES.getHeaders, new Uint8Array(33)),
     'a forged payment': encodeMessage(TYPES.payment, forged),
     'a cut off payment': encodeMessage(TYPES.payment, forged.subarray(5)),
@@ -295,7 +296,7 @@ test('random messages of every type never crash a node, and it keeps working', a
     const socket = await rogue(4304, { hello: round % 5 !== 0 });
     socket.resume();
     for (let i = 0; i < 3; i++) {
-      const type = 1 + next(8); // 1 to 7 are real types, 8 is unknown
+      const type = 1 + next(9); // 1 to 8 are real types, 9 is unknown
       const base = valid[next(valid.length)];
       const body = Uint8Array.from(base.subarray(0, next(base.length + 1)));
       for (let flips = next(4); flips > 0 && body.length; flips--) body[next(body.length)] ^= 1 << next(8);

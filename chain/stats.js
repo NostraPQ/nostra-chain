@@ -105,6 +105,31 @@ export class Stats {
     });
   }
 
+  // Blocks found by each address between two times, for a leaderboard: `from` counts, `to` doesn't. It goes by the
+  // time written in each block of the best chain, like `miners` in the summary. Most blocks first. With the same
+  // number of blocks, the address whose last block is lower in the chain comes first: it reached that number first.
+  // `first` and `last` are the times of an address's first and last block in the range.
+  minersBetween(from, to) {
+    const count = () => {
+      const found = new Map();
+      let blocks = 0;
+      for (const { height, miner, fees, reward, time } of this.chain.best) {
+        if (!height || time < from || time >= to) continue;
+        blocks++;
+        const one = found.get(miner) ?? { address: miner, blocks: 0, earned: 0n, first: time };
+        one.blocks++;
+        one.earned += reward + fees;
+        one.last = time;
+        one.height = height;
+        found.set(miner, one);
+      }
+      const ranked = [...found.values()].sort((a, b) => b.blocks - a.blocks || a.height - b.height);
+      return { from, to, blocks, total: ranked.length, miners: ranked.map(({ address, blocks, earned, first, last }) => ({ address, blocks, earned: String(earned), first, last })) };
+    };
+    // Kept until the next block like the other answers, but only so many ranges, so the memory can't be filled.
+    if (this.tip === this.chain.tip && this.kept.size >= 100) return count();
+    return this.once(`miners ${from} ${to}`, count);
+  }
   payments(skip, limit) {
     const all = this.once('payments', () => [...this.chain.payments.values()].reverse());
     return { total: all.length, payments: all.slice(skip, skip + limit) };

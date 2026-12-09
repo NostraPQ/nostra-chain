@@ -26,6 +26,10 @@ test('banner and status line carry the facts', () => {
   const text = banner({ network: { name: 'Nostra testnet' }, version: '0.3.2', address: '0xabc', threads: 2, port: 1, api: 2, folder: '/x', public: false });
   assert.match(text, /test network/);
   assert.match(text, /2 threads/);
+  assert.ok(!/Announces/.test(text));
+  const announcing = banner({ network: { name: 'Nostra testnet' }, version: '0.3.4', reward: `0x${'ab'.repeat(32)}`, threads: 2, port: 1, api: 2, folder: '/x', public: true });
+  assert.match(announcing, /Announces 0x(ab){32}/);
+  for (const row of announcing.split('\n')) assert.ok(row.length <= 80, row);
   const line = statusLine({ height: 1204, peers: 1, uptime: 75, synced: true, mining: { hashrate: 1500, thisNode: 3, earned: '3000000000' } });
   assert.match(line, /#1,204  synced  peers 1/);
   assert.match(line, /1\.5 kH\/s/);
@@ -59,6 +63,25 @@ test('nostra node with an address says it does not mine', () => {
   const r = tool('start.js', ['0x' + 'a'.repeat(64)], { NOSTRA_COMMAND: 'node' });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /doesn't mine/);
+});
+test('a wrong time after --count-from, or --count-from alone, gets a clear message', () => {
+  for (const time of ['tomorrow', '2026-12-10', '2026-12-10T05:00:00', '2026-13-40T05:00:00Z', '1797000000']) {
+    const r = run('--network', 'local', '--count-nodes', '--count-from', time);
+    assert.equal(r.status, 1, time);
+    assert.match(r.stderr, /after --count-from isn't right\. Write it like 2026-12-10T05:00:00Z\./);
+    noTrace(r);
+  }
+  const r = run('--network', 'local', '--count-from', '2026-12-10T05:00:00Z');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /only works together with --count-nodes/);
+  noTrace(r);
+});
+test('a wrong address after --reward gets a clear message', () => {
+  const r = run('--network', 'local', '--reward', '0xdeadbeef');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /after --reward isn't right/);
+  noTrace(r);
+  assert.match(HELP, /--reward <0x\.\.\.>/);
 });
 test('two addresses or a stray word get a clear message', () => {
   assert.throws(() => addressFrom(['0x1', '0x2']), /one address/);

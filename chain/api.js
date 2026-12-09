@@ -19,6 +19,7 @@ const MAX_BODY = 64 * 1024; // the biggest payment takes about 30 KB as text
 export const FEATURES = { keyChange: true, keysOnce: true };
 const MAX_LISTED = 50; // newest payments shown for an account
 const MAX_SENT = 60; // payments and key changes one visitor may send in a minute
+const MAX_RANGE = 35 * 24 * 60 * 60; // seconds one leaderboard may cover
 const LOCAL_PAGE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)));
@@ -188,6 +189,21 @@ export async function startApi(node, port, site) {
         mined: { count: mined.length, blocks: mined.slice(-MAX_LISTED).reverse().map(height => blockView(chain.best[height])) },
         balances: stats.balances(address),
       };
+    },
+    // Blocks found by each address between two times, for a leaderboard: `from` counts, `to` doesn't.
+    'GET miners': (key, query, request) => {
+      slowDown('miners', request, 60);
+      const [from, to] = ['from', 'to'].map(name => (/^\d{1,10}$/.test(query.get(name) ?? '') ? Number(query.get(name)) : NaN));
+      if (!(to > from) || to - from > MAX_RANGE) throw new Problem(400, 'Give from and to as times in seconds since 1970, with to after from and at most 35 days apart.');
+      const { miners, ...totals } = stats.minersBetween(from, to);
+      return { ...totals, miners: miners.slice(0, number(query.get('limit'), 200, 1000)) };
+    },
+    // The node count: reward addresses that nodes announced, and how long each has had a node up. Only on a node
+    // started with --count-nodes. It never shows where a node is.
+    'GET nodes': (key, query, request) => {
+      if (!node.nodes) throw new Problem(404, "This node doesn't count nodes.");
+      slowDown('nodes', request, 60);
+      return node.nodes.view(number(query.get('limit'), 200, 1000));
     },
     'POST payments': async (key, query, request) => {
       slowDown('pay', request, MAX_SENT);

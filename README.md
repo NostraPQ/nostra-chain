@@ -12,7 +12,16 @@ nostra node --public                             # or run a node that helps the 
 **Testnet software.** Testnet N are for testing only. Links between nodes are not encrypted yet, and the code has
 had no outside review. See [SECURITY.md](SECURITY.md).
 
-Version 0.3.3. Node.js 22 or later, nothing else.
+Version 0.3.4. Node.js 22 or later, nothing else.
+
+New in 0.3.4:
+
+- **A reward address for your node.** `nostra node --reward 0x<your address>` tells the nodes yours connects to which
+  address you chose for node rewards. The testnet's seed node counts how long each address has had a node up, and
+  the explorer shows it. The count keeps no IP address.
+- **A leaderboard for miners.** `GET /api/miners?from=…&to=…` gives the blocks each address found between two times.
+- **Older nodes keep working.** A 0.3.4 node only sends its new message to nodes that know it, so older
+  versions still connect and sync.
 
 New in 0.3.3:
 
@@ -136,6 +145,11 @@ your node only connects out. The live screen shows peers, height, whether it's s
 and uptime. A public node takes up to 64 nodes connecting in; `--places 200` raises that. On a server, the guide at
 [docs.nostra.sh](https://docs.nostra.sh) shows how to keep it running with systemd.
 
+Add `--reward 0x<your address>` and your node announces that address for node rewards. The seed node counts the time
+a node was up for it: connected, caught up with the chain, and able to hand over any block it is asked for. The time
+is a total, so a restart doesn't lose it, and one home network counts for one address at a time. Anyone can see the
+address and its time. Where your node is can't be seen: the count keeps no IP address.
+
 ### Without the installer
 
 The same code runs straight from this repository, with nothing to install:
@@ -162,11 +176,12 @@ From the repository folder:
 npm test
 ```
 
-154 tests, about 9 minutes. They cover the payment formats and both signatures, NIST's ACVP known answers for
+170 tests, about 10 minutes. They cover the payment formats and both signatures, NIST's ACVP known answers for
 ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay across networks, double spends,
 reorganisations and the private-miner attack, difficulty, fees, the faucet, the API, the wallet commands, several
 nodes talking to each other on this computer (splits, bans, connection limits, a miner that is cut off and rejoins),
-checkpoints, catching up from a far-away node, the command line, and the live screen. The node tests use ports 4300
+checkpoints, catching up from a far-away node, the reward address a node announces and the seed node's count,
+the command line, and the live screen. The node tests use ports 4300
 to 4400 on `127.0.0.1`, so stop a local node first.
 
 ## Layout

@@ -1,6 +1,6 @@
 {
   "name": "nostra-chain",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Nostra's own proof-of-work layer 1, where every payment needs two post-quantum signatures (ML-DSA-65 and SLH-DSA-SHA2-128s). Testnet software.",
   "type": "module",
   "private": true,

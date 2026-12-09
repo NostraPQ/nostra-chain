@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { decodeAddress } from './address.js';
 import { startNode } from './node.js';
+import { QUICK, SEASON } from './nodes.js';
 import { readPeer } from './peers.js';
 import { leaveScreen, splash, startScreen, wantsScreen } from './screen.js';
 import { NETWORKS } from './rules.js';
@@ -34,6 +35,9 @@ try {
     public: { type: 'boolean', default: false }, // lets nodes on other computers connect
     reserve: { type: 'string', multiple: true, default: [] }, // the IP address of a known node: it always gets a place
     places: { type: 'string', default: '64' }, // how many nodes may connect in at once
+    reward: { type: 'string' }, // an address to announce for node rewards: other nodes see it, and the seed node counts its time up
+    'count-nodes': { type: 'boolean', default: false }, // keep the node count, as the seed node does (nodes.js)
+    'count-from': { type: 'string' }, // with --count-nodes: time before this moment doesn't count, like 2026-12-10T05:00:00Z
     folder: { type: 'string' }, // where blocks are saved
     mine: { type: 'string' }, // the address that gets the rewards
     threads: { type: 'string', default: String(Math.max(1, availableParallelism() - 1)) }, // all cores but one
@@ -102,6 +106,19 @@ try {
       throw new Error(`The address ${process.env.NOSTRA_LAUNCHER ? 'after nostra mine' : 'after --mine'} isn't right.\n${error.message}\nYour wallet shows yours: ${process.env.NOSTRA_LAUNCHER ? 'nostra wallet address' : 'node wallet.js address'}`);
     }
   }
+  if (values.reward) {
+    try {
+      decodeAddress(values.reward);
+    } catch (error) {
+      throw new Error(`The address after --reward isn't right.\n${error.message}`);
+    }
+  }
+  let countFrom = 0;
+  if (values['count-from'] !== undefined) {
+    if (!values['count-nodes']) throw new Error('--count-from only works together with --count-nodes.');
+    countFrom = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(values['count-from']) ? Date.parse(values['count-from']) : NaN;
+    if (!(countFrom > 0)) throw new Error("The time after --count-from isn't right. Write it like 2026-12-10T05:00:00Z.");
+  }
   for (const address of values.reserve) if (!isIP(address)) throw new Error('--reserve must be an IP address, like 203.0.113.7.');
   const peers = values.peer.length ? values.peer : values.network === 'testnet' ? [SEED] : [];
   // Nodes we connect to by IP address get a reserved place too, for when they connect to us.
@@ -121,14 +138,19 @@ try {
     reserve,
     maxInbound,
     mine: values.mine,
+    reward: values.reward,
+    countNodes: values['count-nodes'] && { ...(values.network === 'testnet' ? SEASON : QUICK), from: countFrom },
     faucet: values.faucet && await openWallet(values.faucet),
     site: values.site,
     threads,
   });
-  if (!showScreen) console.log(banner({ network, version: VERSION, address: values.mine, threads, port, api, folder, public: values.public }));
+  if (!showScreen) console.log(banner({ network, version: VERSION, address: values.mine, reward: values.reward, threads, port, api, folder, public: values.public }));
   log(`Running on ${network.name} at block ${node.chain.tip.height}. API on port ${api}.`);
   if (values.public) log(`Other nodes can connect on port ${port}. Open it in your router or firewall.`);
   else if (values.network !== 'local') log(`Outgoing connections only. To accept other nodes: --public, port ${port}.`);
+  if (values.reward) log(`Announcing ${values.reward.slice(0, 10)}…${values.reward.slice(-4)} for node rewards.`);
+  if (values['count-nodes']) log('Counting the nodes that announce a reward address. The count is in nodes.json, next to the blocks.');
+  if (countFrom) log(`Time before ${values['count-from']} doesn't count.`);
   log(values.mine ? `Mining with ${threads} thread${threads === 1 ? '' : 's'}. Press Ctrl+C to stop.` : 'Press Ctrl+C to stop.');
   if (showScreen) {
     screen = await startScreen({ port: api, builtIn: true });

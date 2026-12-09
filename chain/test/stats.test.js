@@ -22,6 +22,36 @@ function story() {
   return { chain, next, stats: new Stats(chain) };
 }
 
+test('blocks found by each address between two times, for a leaderboard', () => {
+  const { chain, next, stats } = story(); // Ana's block at start + 160, then 21 of Ben's, 60 seconds apart
+  const start = network.startTime + 100;
+  const all = stats.minersBetween(start, start + 100_000);
+  assert.deepEqual(all, {
+    from: start, to: start + 100_000, blocks: 22, total: 2,
+    miners: [
+      { address: ben.address, blocks: 21, earned: String(21n * REWARD + FEE), first: start + 120, last: start + 1320 },
+      { address: ana.address, blocks: 1, earned: String(REWARD), first: start + 60, last: start + 60 },
+    ],
+  });
+  // `from` counts and `to` doesn't.
+  assert.deepEqual(stats.minersBetween(start + 60, start + 120).miners.map(row => [row.address, row.blocks]), [[ana.address, 1]]);
+  assert.deepEqual(stats.minersBetween(start + 61, start + 181).miners.map(row => [row.address, row.blocks]), [[ben.address, 2]]);
+  assert.deepEqual(stats.minersBetween(start + 5000, start + 9000), { from: start + 5000, to: start + 9000, blocks: 0, total: 0, miners: [] });
+  // The same number of blocks: the address that got there first is first. A new block changes the answer.
+  const range = [start + 1321, start + 100_000];
+  next({ miner: ana.address });
+  next({ miner: ben.address });
+  assert.deepEqual(stats.minersBetween(...range).miners.map(row => row.address), [ana.address, ben.address]);
+  next({ miner: ben.address });
+  next({ miner: ana.address });
+  assert.deepEqual(stats.minersBetween(...range).miners.map(row => [row.address, row.blocks, row.last]), [[ben.address, 2, start + 1500], [ana.address, 2, start + 1560]]);
+  assert.equal(stats.minersBetween(...range).blocks, 4);
+  // Many different ranges between two blocks don't pile up in memory.
+  for (let i = 0; i < 500; i++) stats.minersBetween(start + i, start + 100_000);
+  assert.ok(stats.kept.size <= 100, String(stats.kept.size));
+  assert.equal(chain.tip.height, 26);
+});
+
 test('the summary counts blocks, payments, miners and speed', () => {
   const { chain, next, stats } = story();
   const summary = stats.summary();

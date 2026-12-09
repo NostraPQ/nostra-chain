@@ -97,6 +97,16 @@ nostra node --public
 
 A public node takes up to 64 nodes connecting in. `--places 200` raises that, and `--places 16` lowers it.
 
+### A reward address for your node
+
+```bash
+nostra node --reward 0x<your address>
+```
+
+`--reward` makes your node tell the nodes it connects to which address its owner chose for node rewards. It works with `nostra mine` too, and with or without `--public`. The testnet's seed node counts how long each announced address has had a node up: the node must be connected, caught up with the chain, and able to hand over any block it is asked for. The time is a total, so a restart doesn't lose it. One home network counts for one address at a time.
+
+Anyone can see the address and its time, on the explorer and at `GET /api/nodes` of the seed node. Where your node is can't be seen there: the count keeps no IP address. Leave `--reward` out and your node announces nothing. Nodes older than 0.3.4 can't announce an address.
+
 A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. This version also carries checkpoints for the testnet: the ids of the blocks at heights 500, 1,000, 1,500, 2,000 and 2,300. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
 
 Without the installer, from this folder, the same is `node start.js --mine <address>` and `node wallet.js new`.
@@ -216,6 +226,9 @@ Behind a web server, such as Caddy, the faucet reads the visitor from the `X-For
 | | `--public` | Lets nodes on other computers connect. Messages between nodes aren't encrypted | off |
 | | `--reserve` | The IP address of a known node: it always gets a place and is never pushed out. Can be used more than once. Nodes given with `--peer` by IP address get one too | none |
 | | `--places` | How many nodes may connect in at once, when `--public` is on | 64 |
+| | `--reward` | An address this node announces for node rewards. Other nodes see it | none |
+| | `--count-nodes` | Keeps the node count, as the testnet's seed node does: `nodes.json` next to the blocks, and `GET /api/nodes` | off |
+| | `--count-from` | With `--count-nodes`: time before this moment doesn't count, and no address is listed before it. Written like `2026-12-10T05:00:00Z` | none |
 | | `--mine` | Mines, and sends the rewards to this address | off |
 | | `--threads` | How many threads mine | All cores but one |
 | | `--faucet` | A wallet file whose N are given away | off |
@@ -255,6 +268,8 @@ Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100
 | `POST /api/payments` | Send `{ "payment": "<hex>" }`. Answers `{ id }` |
 | `POST /api/keys` | Send `{ "change": "<hex>" }`, a signed key change. Answers `{ id, generation }` |
 | `GET /api/network` | `{ name, id, prefix, blockTime, mining, reward, fees, signatures, unit, blockSize, features, version }`, written for people |
+| `GET /api/miners?from=<time>&to=<time>` | Blocks found by each address between two times, in seconds since 1970, for a leaderboard: `from` counts, `to` doesn't, at most 35 days apart. `{ from, to, blocks, total, miners }`. Each of `miners` is `{ address, blocks, earned, first, last }`: `earned` is rewards and fees of those blocks, `first` and `last` are the times of its first and last block in the range. It goes by the time written in each block of the best chain. Most blocks first; with the same number, the address that reached it first. `blocks` and `total` count every block and address in the range, also when `?limit=` cuts the list (200 rows normally, 1,000 at most) |
+| `GET /api/nodes` | Only on a node started with `--count-nodes` (404 otherwise). `{ updated, needed, from, online, others, total, qualified, nodes }`. `from` is the moment the count starts or started, in seconds since 1970, or `null` when the node was started without `--count-from`. Each of `nodes` is `{ address, version, firstSeen, lastSeen, seconds, hours, longest, online, qualified, qualifiedAt }`: a reward address a node announced, the seconds it counted (`hours` is the same, rounded down to one decimal), its longest run in seconds, and when it reached `needed` seconds. Those that reached it come first, in the order they reached it, then the rest by time counted. `others` is the number of connected nodes that announced no address. `?limit=` gives up to 1,000 rows (200 normally). No IP address is kept or shown |
 | `GET /api/work?miner=<address>` | `{ header, target }` as hex, so a web page can mine one block. Change only the last 8 bytes of the header |
 | `POST /api/work` | Send `{ "header": "<hex>" }`. Answers `{ height, id }`. The node adds the payments itself |
 | `POST /api/faucet` | Send `{ "address": "0x..." }` as `application/json`. Answers `{ id, amount }` |
