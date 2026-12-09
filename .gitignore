@@ -1,0 +1,9 @@
+data/
+chain/data/
+chain/test/.tmp-*/
+*.wallet.json
+wallet.json
+wallets/
+faucet.json
+node_modules
+.DS_Store
