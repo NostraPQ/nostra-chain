@@ -2,23 +2,23 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-This is the code the mainnet starts from. The mainnet hasn't started, so it runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
+Version 1.0.0 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
 
-## Mine on the testnet
+## Mine
 
-On a Mac or Linux, install the testnet's release, 0.3.4, with one line. (To run the code in this folder instead: `node start.js --mine 0x…`.) It checks for Node.js 22 or later, downloads the release, checks its SHA-256 and puts it in `~/nostra`:
+On a Mac or Linux, install it with one line. It checks for Node.js 22 or later, downloads the release, checks its SHA-256 and puts it in `~/nostra`:
 
 ```bash
 curl -fsSL https://nostra.sh/install.sh | sh
 ```
 
-On Windows, in PowerShell:
+On Windows, in PowerShell (no admin rights needed):
 
 ```powershell
 irm https://nostra.sh/install.ps1 | iex
 ```
 
-Then open a new terminal, make a wallet and start mining:
+If you had the testnet installed, your wallet and your testnet chain stay. Then open a new terminal, make a wallet and start mining:
 
 ```bash
 nostra wallet new
@@ -28,7 +28,7 @@ nostra wallet new
 nostra mine
 ```
 
-`nostra mine` mines to your wallet. `nostra mine 0x…` mines to any address. It joins the testnet through `nostra.sh:4300`, mines with all cores but one, and shows the live screen. Ctrl+C stops it, and the next start continues from where it stopped. If it stops because of an error, it starts again by itself after 10 seconds.
+`nostra mine` mines to your wallet. `nostra mine 0x…` mines to any address. It joins the mainnet through its seed nodes (`seed1.nostra.sh:4200`, `seed2.nostra.sh:4200`, `seed3.nostra.sh:4200`), mines with all cores but one, and shows the live screen. Ctrl+C stops it, and the next start continues from where it stopped. If it stops because of an error, it starts again by itself after 10 seconds.
 
 | Command | What it does |
 |---|---|
@@ -63,7 +63,7 @@ The wallet is a file locked with your password. The keys inside never leave this
 | `nostra wallet export-backup --words` | Shows the 24 words, on a screen of its own that's cleared afterwards |
 | `nostra wallet change-keys` | New keys for the same address. They come from the same 24 words, so the file doesn't change |
 
-Every key the wallet will ever use comes from the 24 words, so they bring back the address, its N and every key change. Anyone with them can spend your N: write them on paper and never type them into a website.
+Every key the wallet will ever use comes from the 24 words, so they bring back the address, its N and every key change. Anyone with them can spend your N: write them on paper, and type them only into your own Nostra wallet.
 
 **Two signatures.** Every payment is signed on this computer with ML-DSA-65 and SLH-DSA-SHA2-128s, two post-quantum signatures, and a node takes it only if both are valid. `tx` checks both again from the signed payment itself, so you don't have to take a node's word for it.
 
@@ -83,7 +83,7 @@ nostra wallet send 0x… 2.5 --wallet savings --yes --wait --json
 
 **When something is wrong** it says so in plain words and sends nothing: no node answers, the password is wrong, there isn't enough N (with how much is short), the address isn't a Nostra address, or the node is on another network.
 
-A wallet file from before 0.3.1 still works for everything except the 24 words, which it doesn't have.
+A wallet file from before 0.3.1 still works for everything except the 24 words, which it doesn't have. On the mainnet it also can't change keys or use changed keys: key changes are kept for each network, and one wallet file serves both.
 
 ## Run a node
 
@@ -93,9 +93,9 @@ A node that doesn't mine still helps the network grow: it keeps a full copy of t
 nostra node --public
 ```
 
-`--public` lets nodes on other computers connect to yours. Open port 4300 (TCP) in your router or firewall so they can reach it. Without `--public`, your node only connects out. The live screen shows peers, height, whether it's synced, the blocks it has passed on, and uptime. The API stays on this computer either way.
+`--public` lets nodes on other computers connect to yours. Open port 4200 (TCP) in your router (4300 for the testnet) or firewall so they can reach it. Without `--public`, your node only connects out. The live screen shows peers, height, whether it's synced, the blocks it has passed on, and uptime. The API stays on this computer either way.
 
-Two nodes that both support it set up a protected link: they agree on keys with post-quantum cryptography, and every message between them is then encrypted and each node proves its own key. `--links require` only takes such links, `off` turns them off, and `prefer` (the default) uses one with every node that can and talks plainly with the rest. The key that proves this node is kept in `node-key.json`, next to the blocks: a secret of this computer, not inside the wallet, and it doesn't need the 24 words to back up.
+Two nodes that both support it set up a protected link: they agree on keys with post-quantum cryptography (X25519 and ML-KEM-768 together), every message between them is then encrypted, and each node proves its own key. `--links require` only takes such links, `--links off` turns them off, and `--links prefer` (the default) uses one with every node that can and talks plainly with the rest. The key that proves this node is kept in `node-key.json`, next to the blocks. It is a secret of this computer, it isn't part of the wallet, and it needs no backup: without the file the node makes a new one, and others see it as a new node.
 
 A public node takes up to 64 nodes connecting in. `--places 200` raises that, and `--places 16` lowers it.
 
@@ -105,11 +105,11 @@ A public node takes up to 64 nodes connecting in. `--places 200` raises that, an
 nostra node --reward 0x<your address>
 ```
 
-`--reward` makes your node tell the nodes it connects to which address its owner chose for node rewards. It works with `nostra mine` too, and with or without `--public`. The testnet's seed node counts how long each announced address has had a node up: the node must be connected, caught up with the chain, and able to hand over any block it is asked for. The time is a total, so a restart doesn't lose it. One home network counts for one address at a time.
+`--reward` makes your node tell the nodes it connects to which address its owner chose for node rewards. It works with `nostra mine` too, and with or without `--public`. On the testnet, the seed node counts how long each announced address has had a node up: the node must be connected, caught up with the chain, and able to hand over any block it is asked for. The time is a total, so a restart doesn't lose it. One home network counts for one address at a time.
 
-Anyone can see the address and its time, on the explorer and at `GET /api/nodes` of the seed node. Where your node is can't be seen there: the count keeps no IP address. Leave `--reward` out and your node announces nothing. Nodes older than 0.3.4 can't announce an address.
+Anyone can see the address and its time, on the explorer and at `GET /api/nodes` of the seed node. Where your node is can't be seen there: the count keeps no IP address. Leave `--reward` out and your node announces nothing. Nodes older than 0.3.4 can't announce an address. On the mainnet the chain pays for blocks and for nothing else: a node that doesn't mine gets no reward from the chain, and `--reward` only announces an address.
 
-A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. This version also carries checkpoints for the testnet: the ids of the blocks at heights 500, 1,000, 1,500, 2,000, 2,300, 3,110 and 3,350. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
+A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. Releases also carry checkpoints. For the testnet these are the ids of the blocks at heights 500, 1,000, 1,500, 2,000, 2,300, 3,110 and 3,350. The mainnet has none in 1.0.0, and every later release adds one. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
 
 Without the installer, from this folder, the same is `node start.js --mine <address>` and `node wallet.js new`.
 
@@ -193,7 +193,7 @@ only reads the node's API, so you can start and stop it at any time (Ctrl+C) wit
 file, or with `--plain`, it prints one plain line for each block and event.
 
 ```bash
-node watch.js                 # the node whose API is on port 4310
+node watch.js                 # the node whose API is on port 4210 (4310 for the testnet)
 node watch.js --api 4311      # another port
 ```
 
@@ -206,37 +206,37 @@ address it mines to. `--frame 80` prints one screen, 80 columns wide, and stops.
 `check.js` asks a node's API whether all is well, and prints what isn't:
 
 ```bash
-node check.js                      # the testnet node on this computer
-node check.js --network rehearsal  # another network's node on this computer
-node check.js --url https://example.org/api   # a node somewhere else
+node check.js                                  # the mainnet node on this computer
+node check.js --network testnet                # another network's node on this computer
+node check.js --url https://example.org/api    # a node somewhere else
 ```
 
-It looks for: fewer peers than `--peers` (default 1), no block for `--late` minutes (default 30), the chain changing by `--depth` blocks or more (default 2), a branch with more work the node refuses to follow, a node that hasn't caught up, no answer, or a node on the wrong network. `--compare <url>` also checks that another node agrees on an old block. `--folder <path>` also checks the disk has `--disk` GB free (default 5). `--state <file>` remembers the last run, so each problem is reported once. It ends with exit code 1 if something is wrong, so a timer or alarm service can run it and pass the lines on. It changes nothing.
+It looks for: fewer peers than `--peers` (default 1), no block for `--late` minutes (default 30), the chain changing by `--depth` blocks or more (default 2), a branch with more work the node refuses to follow, a node that hasn't caught up, no answer, or a node on the wrong network. `--compare <url>` also checks that another node agrees on an old block. `--folder <path>` also checks the disk has `--disk` GB free (default 5). `--state <file>` remembers the last run, so each chain change and each refused branch is reported once; a problem that lasts is printed each time. It ends with exit code 1 if something is wrong, so a timer or alarm service can run it and pass the lines on. It changes nothing on the node.
 
-To push a problem to a phone: set `NOSTRA_ALARM_URL` to a push service's address in the environment, so the topic is in no command and no log, and give the node a `--name`. `--again 60` pushes again after this many minutes if a problem is still there, instead of only once. `--push-test` sends one test push and stops.
+To push a problem to a phone: set `NOSTRA_ALARM_URL` to a push service's address in the environment, so the topic is in no command and no log, and give the node a `--name`. With `--state`, a problem that lasts is pushed again every 60 minutes; `--again 30` makes that every 30. `--push-test` sends one test push and stops.
 
 `checkpoint.js` proposes the next checkpoint for `rules.js`: a block well under the tip, read from two nodes that must agree on it. It changes nothing; the lines it prints go into `rules.js` by hand, and then every test runs again.
 
 ```bash
-node checkpoint.js --url https://example.org/api --second http://127.0.0.1:4310/api
+node checkpoint.js --url https://example.org/api --second http://127.0.0.1:4210/api
 ```
 
 `--back 100` says how many blocks under the lower tip (at least 30); `--height 5000` names one height instead. Before a release, the other way round checks that the checkpoints already in `rules.js` are still recent enough:
 
 ```bash
-node checkpoint.js --check --url http://127.0.0.1:4310/api
+node checkpoint.js --check --url http://127.0.0.1:4210/api
 ```
 
 ## Run a faucet
 
-A faucet gives free testnet N to anyone who asks. It has its own wallet, filled by mining. The node asks for the wallet's password when it starts.
+On the testnet, a faucet gives free testnet N to anyone who asks. It runs only on a node started with `--faucet` and a wallet of its own: the team runs one on the testnet, not on the mainnet. It has its own wallet, filled by mining. The node asks for the wallet's password when it starts.
 
 ```bash
-node wallet.js new --file faucet.json
+node wallet.js new --file faucet.json --network testnet
 ```
 
 ```bash
-node start.js --faucet faucet.json --mine $(node wallet.js address --file faucet.json)
+node start.js --network testnet --faucet faucet.json --mine $(node wallet.js address --file faucet.json)
 ```
 
 The mining can also happen on another computer, as long as the rewards go to the faucet's address. Each request gives 2 N. An address can ask once a day, and a visitor three times. IP addresses are never saved: they're scrambled with a random key, kept in memory for about a day, and forgotten when the node stops. The limit for each address survives a restart: the node reads from the chain which addresses had a gift in the last day.
@@ -247,10 +247,10 @@ Behind a web server, such as Caddy, the faucet reads the visitor from the `X-For
 
 | Command | Option | What it does | Normally |
 |---|---|---|---|
-| `start.js` | `--network` | `testnet` aims for a block every 60 seconds. `local` aims for 5, starts faster and is only for this computer | `testnet` |
-| | `--port` | Where other nodes connect | 4300 |
-| | `--api` | Where the API answers | 4310 |
-| | `--peer` | Another node: a port on this computer, or an address like `node.example.org:4300`. A node key can follow it, after `#`, to only talk to that node and check it proves the key: `node.example.org:4300#<64 characters>`. Can be used more than once | `nostra.sh:4300` on the testnet |
+| `start.js` | `--network` | `mainnet` and `testnet` aim for a block every 60 seconds. `local` aims for 5, starts faster and is only for this computer | `mainnet` |
+| | `--port` | Where other nodes connect | 4200 (testnet 4300) |
+| | `--api` | Where the API answers | 4210 (testnet 4310) |
+| | `--peer` | Another node: a port on this computer, or an address like `node.example.org:4200`. A node key can follow it, after `#`, to only talk to that node over a protected link, and only if it proves the key: `node.example.org:4200#<64 characters>`. A node shows its own as `nodeKey` in `GET /api/status`. Can be used more than once | the network's seed nodes |
 | | `--public` | Lets nodes on other computers connect | off |
 | | `--links` | Protected links between nodes: `prefer` uses one with every node that can and a plain link otherwise, `require` takes protected links only, `off` none | `prefer` |
 | | `--only-peers` | Talks only to the nodes given with `--peer` (or the seeds), and doesn't look for more | off |
@@ -268,8 +268,8 @@ Behind a web server, such as Caddy, the faucet reads the visitor from the `X-For
 | | `--folder` | Where blocks are saved | `data/<network>-<port>` |
 | `wallet.js` | `--wallet`, `-w` | Which wallet, by its name | the default wallet |
 | | `--file` | A wallet file by its path, instead of a name. It's encrypted with your password | `wallet.json` |
-| | `--api` | Which node to use: a port on this computer, an https address, or `public` | 4310, or the public testnet API when no node runs here |
-| | `--network` | Must be the same as the node's | `testnet` |
+| | `--api` | Which node to use: a port on this computer, an https address, or `public` | 4210, the node on this computer. `public` is the testnet's public API, for `--network testnet` only |
+| | `--network` | Must be the same as the node's | `mainnet` |
 | | `--fee` | The fee, in N | The lowest for the payment's size |
 | | `--yes` | `send`: don't ask first | off |
 | | `--wait`, `--no-wait` | `send`: watch until the payment is in a block, or don't | watches in a terminal |
@@ -277,7 +277,7 @@ Behind a web server, such as Caddy, the faucet reads the visitor from the `X-For
 
 For scripts, the wallet also reads the password from `NOSTRA_PASSWORD`. `NOSTRA_DATA` changes the folder that holds the chain, `NOSTRA_WALLET` the main wallet's file and `NOSTRA_WALLETS` the folder for wallets with a name (the `nostra` command sets the first two inside `~/nostra`).
 
-If a node can't start, it says why in plain words: a Node.js older than 22, a port that's already in use, an address that isn't right, or no answer from the seed node. It exits with 1 when it couldn't start and 2 when it stopped because of an error, so a service manager knows when to start it again.
+If a node can't start, it says why in plain words: a Node.js older than 22, a port that's already in use, or an address that isn't right. Without an answer from the seed nodes it starts all the same, says so, and keeps trying. It exits with 1 when it couldn't start and 2 when it stopped because of an error, so a service manager knows when to start it again.
 
 ## API
 
@@ -285,7 +285,7 @@ Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100
 
 | Request | Answer |
 |---|---|
-| `GET /api/status` | `{ network, genesis, height, tip, difficulty, peers, sync, synced, miningPaused, waiting, refusedTries, relayed, public, minFee, feePerKB, features, mining, uptime }`. `sync` is `{ work, best }`: this node's chain work and the most any peer reports, for the sync bar. `relayed` is `{ in, out }`: blocks downloaded from peers and sent to peers since the start. `public` says whether other computers may connect. `mining` is `{ address, hashrate, average, history, threads, blocks, thisNode, earned, spendable, nextUnlock }` when the node mines, else `null`: `blocks` counts every block paying the address, `thisNode` the ones this node mined since it started, and `history` is the hashrate for each of the last 30 minutes. Blocks in `/api/blocks` this node mined have `thisNode: true`. `minFee` is the lowest fee for a payment with keys. `features` is `{ keyChange, keysOnce }` |
+| `GET /api/status` | `{ network, genesis, height, tip, difficulty, peers, links, known, nodeKey, sync, synced, miningPaused, waiting, refusedTries, relayed, public, minFee, feePerKB, features, mining, uptime }`. `sync` is `{ work, best }`: this node's chain work and the most any peer reports, for the sync bar. `links` is `{ mode, protected, plain }`: how many of its connections are protected. `known` is how many addresses of other nodes it remembers, and `nodeKey` is the name of its node key. `relayed` is `{ in, out }`: blocks downloaded from peers and sent to peers since the start. `public` says whether other computers may connect. `mining` is `{ address, hashrate, average, history, threads, blocks, thisNode, earned, spendable, nextUnlock }` when the node mines, else `null`: `blocks` counts every block paying the address, `thisNode` the ones this node mined since it started, and `history` is the hashrate for each of the last 30 minutes. Blocks in `/api/blocks` this node mined have `thisNode: true`. `minFee` is the lowest fee for a payment with keys. `features` is `{ keyChange, keysOnce }` |
 | `GET /api/blocks?before=<height>&limit=20` | Newest first: `[{ height, id, time, miner, payments, size, difficulty, reward, took }]`, where `payments` is a count and `took` is the seconds since the block before |
 | `GET /api/blocks/:heightOrId` | The same, where `payments` is the list, plus `{ previous, paymentsHash, number }` |
 | `GET /api/payments/:id` | `{ id, kind, from, to, amount, fee, nonce, generation, height, time, confirmations }`. `kind` is `payment` or `keyChange`. `generation` is the key generation that signed it, once it's in a block. `height` and `time` are `null` while it waits |
@@ -300,9 +300,9 @@ Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100
 | `POST /api/keys` | Send `{ "change": "<hex>" }`, a signed key change. Answers `{ id, generation }` |
 | `GET /api/network` | `{ name, id, prefix, blockTime, mining, reward, fees, signatures, unit, blockSize, settled, features, version }`, written for people. `settled` is `{ usual, large }`: the confirmations after which an app may call a payment settled. On the testnet that is 7, and 30 for a large amount. On mainnet's rules it is 100 for every amount. A network that burns part of its block reward also has `burn`, and one with a reserve has `reserve` |
 | `GET /api/supply` | `{ height, mined, burned, waiting, circulating, reserve, total }`. `mined` is every reward paid to a miner so far. `burned` is the part of the block rewards that was paid to nobody: it's in none of the other numbers. `waiting` is rewards and fees too new to spend, and `circulating` is the rest of `mined`. `reserve` is `{ set, claimed, left }`. `total` is everything that exists now: `mined` plus the reserve. A network whose rewards end also has `limit`: the whole reward schedule plus the reserve, the most that could ever exist. On the testnet `burned` is `0` and there's no `limit` |
+| `GET /api/reorgs` | For the alarm (`check.js`): `{ since, limit, checkpoint, now, tipSince, tip, reorgs, refused }`. `reorgs` is every branch change this node made since it started, newest last, 50 at most: `{ time, depth, from, left, tip, height }`. `refused` is branches with more work it did not follow, because they would rewrite more blocks than `limit` or a checkpoint: `{ first, time, depth, from, tip, height, ahead, checkpoint }`. `limit` holds once the node has caught up, and `tipSince` is when it got its newest block |
 | `GET /api/miners?from=<time>&to=<time>` | Blocks found by each address between two times, in seconds since 1970, for a leaderboard: `from` counts, `to` doesn't, at most 35 days apart. `{ from, to, blocks, total, miners }`. Each of `miners` is `{ address, blocks, earned, first, last }`: `earned` is rewards and fees of those blocks, `first` and `last` are the times of its first and last block in the range. It goes by the time written in each block of the best chain. Most blocks first; with the same number, the address that reached it first. `blocks` and `total` count every block and address in the range, also when `?limit=` cuts the list (200 rows normally, 1,000 at most) |
 | `GET /api/nodes` | Only on a node started with `--count-nodes` (404 otherwise). `{ updated, needed, from, online, others, total, qualified, nodes }`. `from` is the moment the count starts or started, in seconds since 1970, or `null` when the node was started without `--count-from`. Each of `nodes` is `{ address, version, firstSeen, lastSeen, seconds, hours, longest, online, qualified, qualifiedAt }`: a reward address a node announced, the seconds it counted (`hours` is the same, rounded down to one decimal), its longest run in seconds, and when it reached `needed` seconds. Those that reached it come first, in the order they reached it, then the rest by time counted. `others` is the number of connected nodes that announced no address. `?limit=` gives up to 1,000 rows (200 normally). No IP address is kept or shown |
-| `GET /api/reorgs` | For the alarm (`check.js`): `{ since, limit, checkpoint, now, tipSince, tip, reorgs, refused }`. `reorgs` is every branch change this node made since it started, newest last, 50 at most: `{ time, depth, from, left, tip, height }`. `refused` is branches with more work it did not follow, because they would rewrite more blocks than `limit` or a checkpoint: `{ first, time, depth, from, tip, height, ahead, checkpoint }` |
 | `GET /api/work?miner=<address>` | `{ header, target }` as hex, so a web page can mine one block. Change only the last 8 bytes of the header |
 | `POST /api/work` | Send `{ "header": "<hex>" }`. Answers `{ height, id }`. The node adds the payments itself |
 | `POST /api/faucet` | Send `{ "address": "0x..." }` as `application/json`. Answers `{ id, amount }` |
@@ -373,15 +373,15 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `queue.js` | Payments waiting for a block |
 | `miner.js`, `miner-thread.js` | Mining |
 | `peers.js` | Nodes talking to each other |
-| `link.js` | Protected, encrypted links between nodes |
 | `nodes.js`, `tries.js` | The seed node's count of nodes, and the count of refused tries |
-| `check.js`, `checkpoint.js` | The alarm's check on a node, and proposing or checking a checkpoint |
 | `faucet.js`, `faucet-thread.js` | Free testnet N |
+| `link.js` | Protected links between nodes: the key exchange, sealing and the node key |
+| `checkpoint.js`, `check.js` | Proposes a release's checkpoint from two nodes; the disk alarm |
 | `work.js` | Mining from a web page |
 | `limits.js` | How often a visitor can ask, without saving who they are |
 | `api.js`, `node.js`, `start.js`, `start-node.js`, `wallet.js`, `wallet-file.js`, `wallet-store.js`, `screen.js`, `watch.js`, `style.js` | The API, the node, the commands and the live screen |
 | `stats.js` | Numbers for the explorer: charts, search, account and miner lists |
-| `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, a single key generation's own encrypted backup, and the QR code, the same as the wallet app's |
+| `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, the encrypted key backup that wallet files from before 0.3.1 use, and the QR code, the same as the wallet app's |
 
 Run the tests with `npm test` in the top folder: 269 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
 
@@ -391,10 +391,11 @@ Every payment and every block starts with a version number. Blocks are on 1, pay
 
 ## Limits
 
-- With few miners, someone could rent enough computers to rewrite recent blocks. Blocks up to the newest checkpoint are safe from that; newer ones are not.
-- Links between two nodes that both run this version are encrypted (X25519 and ML-KEM-768 together). Links to older nodes are not. A node that breaks a rule is banned for a day.
+- With few miners, someone could rent enough computers to rewrite recent blocks. Blocks up to the newest checkpoint are safe from that; newer ones are not. The mainnet has no checkpoint until the first release after 1.0.0.
+- Links between two nodes that both run 1.0.0 are encrypted (X25519 and ML-KEM-768 together). Links to older nodes are not. A node that breaks a rule is banned for a day.
+- Two public nodes that dial each other at the same moment can both drop their connection, and try again ten minutes later. Until then they reach each other through other nodes. The fix comes with 1.0.1.
 - A serious break of SHA-256 would hurt this blockchain, like most others.
-- If most miners leave at once, blocks are slow for some hours until the difficulty adjusts.
+- If most miners leave at once, blocks are slow for some hours until the difficulty adjusts. The chain doesn't stop: a block that comes 20 minutes or more after the one before it needs half the work, and half again for every 10 minutes more.
 - A node keeps every balance and payment record in memory, and reads all its blocks again when it starts.
 - A block on a losing branch waits in memory, not on disk, until its branch wins.
 - Payments waiting for a block are lost if every node that has them stops.

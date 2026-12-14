@@ -212,7 +212,7 @@ test('overview, send that waits for its block, and tx with both signatures check
   await assert.rejects(wallet('tx', 'f'.repeat(64)), /knows no payment with the id f{64}/);
   await assert.rejects(wallet('tx', 'ffffffff'), /No payment starts with ffffffff/);
   await assert.rejects(wallet('overview', '--network', 'testnet'), /This node is on nostra-instant, and the wallet is set to nostra-testnet-1/);
-  await assert.rejects(wallet('overview', '--network', 'mainnet'), /--network must be one of/);
+  await assert.rejects(wallet('overview', '--network', 'nowhere'), /--network must be one of/);
 });
 
 test('with no node, the wallet says so in plain words', async t => {

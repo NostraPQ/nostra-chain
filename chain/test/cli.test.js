@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { help, guide, kindOf, addressFrom, banner, noMiningHint, optionProblem, statusLine } from '../cli.js';
 import { DEFAULT_NETWORK, mainnetLike, NETWORKS } from '../rules.js';
 const HELP = help(NETWORKS[DEFAULT_NETWORK], DEFAULT_NETWORK);
-// A stand-in for mainnet's entry, which exists only once its start time is set (rules.js).
+// A stand-in for mainnet's entry, with another start time.
 const MAIN = mainnetLike('Nostra', 'nostra-mainnet-1', NETWORKS.rehearsal.startTime, { seeds: ['seed1.nostra.sh:4200', 'seed2.nostra.sh:4200'], test: false, coin: 'N' });
 
 // Other projects' names the copy must never use. Only their SHA-256 hashes are kept, so this public file doesn't
@@ -20,11 +20,11 @@ const namesAnother = text => (text.toLowerCase().match(/[a-z]+/g) ?? []).some(wo
 const start = join(import.meta.dirname, '..', 'start.js');
 const run = (...args) => spawnSync(process.execPath, [start, ...args], { encoding: 'utf8', timeout: 20000, env: { ...process.env, NO_COLOR: '1' } });
 
-test('--help lists the commands and says it is a test network', () => {
+test('--help lists the commands and names the network', () => {
   const r = run('--help');
   assert.equal(r.status, 0);
   assert.match(r.stdout, /nostra mine/);
-  assert.match(r.stdout, /testnet software/);
+  assert.match(r.stdout, /for the Nostra mainnet\./);
   assert.ok(!r.stdout.includes('—'));
 });
 test('an unknown option gets a clear message and exit 1', () => {
@@ -67,7 +67,7 @@ test('help text has no em dash or emoji', () => {
 });
 
 test('the words follow the network: testnet, rehearsal and mainnet each say what they are', () => {
-  assert.equal(DEFAULT_NETWORK, 'testnet'); // this release's default
+  assert.equal(DEFAULT_NETWORK, 'mainnet'); // this release's default
   assert.deepEqual([kindOf(NETWORKS.testnet), kindOf(NETWORKS.local), kindOf(NETWORKS.rehearsal), kindOf(MAIN)], ['test', 'test', 'rehearsal', 'main']);
   const test = help(NETWORKS.testnet, 'testnet');
   assert.match(test, /for the Nostra testnet \(testnet software\)/);
@@ -131,7 +131,7 @@ test('a wrong address after --reward gets a clear message', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /after --reward isn't right/);
   noTrace(r);
-  assert.match(HELP, /--reward <0x\.\.\.>/);
+  assert.match(help(NETWORKS.testnet, 'testnet'), /--reward <0x\.\.\.>/);
 });
 test('two addresses or a stray word get a clear message', () => {
   assert.throws(() => addressFrom(['0x1', '0x2']), /one address/);

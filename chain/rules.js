@@ -194,7 +194,7 @@ NETWORKS.rehearsal = mainnetLike('Nostra mainnet rehearsal', 'nostra-rehearsal-1
 
 // Mainnet itself. Its first block names its start time, so it exists only once that is set here, in seconds.
 // Until then no node can run on it, and no wallet can sign for it. The seeds are several, on separate servers.
-const MAINNET_START = null;
+const MAINNET_START = Date.UTC(2026, 11, 14, 14, 38, 5) / 1000; // 2026-12-14T14:38:05Z
 export const MAINNET_SEEDS = ['seed1.nostra.sh:4200', 'seed2.nostra.sh:4200', 'seed3.nostra.sh:4200'];
 // A chain that hasn't started has no block to agree on, so these are empty at the start. Every release after that
 // adds a checkpoint and sets the lowest work to the chain's work at it: `node checkpoint.js` proposes both from two
@@ -209,7 +209,7 @@ for (const network of Object.values(NETWORKS)) network.genesis = genesisFor(netw
 
 // The network a node, the wallet and the tools use when --network is not given. A release for another network
 // (the rehearsal, mainnet) changes this one word, and the help texts, ports and coin names follow from it.
-export const DEFAULT_NETWORK = 'testnet';
+export const DEFAULT_NETWORK = 'mainnet';
 
 // The genesis id of a network, also when only its name is known (as in the wallet and explorer).
 export function genesisOf(network) {

@@ -99,6 +99,7 @@ test('nodes that only knew the seed find each other, and stay a network when the
   // Between a and b one connection is enough: whichever dialled second found it was already talking to that node. When
   // both dialled at the very same moment, neither was second. Then both connections may stay, which does no harm, or both
   // may close, and the nodes dial again a little later. So this waits until the network is whole and stays so.
+  // Known in 1.0.0. With 1.0.1 both nodes will keep the same one of the two connections, by one rule.
   const whole = () => talksTo(a) === 3 && talksTo(b) === 3 && dialled(c) === 3 && [3, 4].includes(dialled(a) + dialled(b)); // the seed twice, and a link between the two, or one each
   await lasting(whole);
   assert.deepEqual(reached(c), [at(4304), at(4305), at(4306)]);

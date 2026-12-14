@@ -1,5 +1,5 @@
 @echo off
-rem nostra: mine, run a node, use the wallet and watch the live screen on the Nostra testnet (Windows).
+rem nostra: mine, run a node, use the wallet and watch the live screen on Nostra (Windows; --network testnet: the testnet).
 rem   nostra mine <address>     mine to an address (with no address: mine to your wallet, or make one first)
 rem   nostra node [--public]    run a full node that helps the network, without mining
 rem   nostra wallet new         make a wallet (nostra wallet help lists the other wallet commands)

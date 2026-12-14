@@ -1,6 +1,4 @@
-# Nostra protocol (version 1)
-
-The mainnet hasn't started: it has no first block yet. Its rules are the ones below, and the 1.0.0 release sets its start.
+# Nostra protocol (version 1, release 1.0.0)
 
 The consensus rules of the Nostra chain, as built in `chain/`. Every node must follow these exactly; a node that
 follows different rules is on a different chain. Where this text and the code disagree, the code (`chain/rules.js`,
@@ -16,7 +14,7 @@ smallest amount: 1 N = 100,000,000 units.
 | Name (signed in everything) | `nostra-mainnet-1` | `nostra-testnet-1` | `nostra-local` | `nostra-instant` |
 | Target block time | 60 s | 60 s | 5 s | 60 s |
 | Starting work (tries per block) | 2,048 | 2,048 | 100 | 1 |
-| Earliest block time | not set yet, `MAINNET_START` in `rules.js` | 1796256000 | same as testnet | same as testnet |
+| Earliest block time | the start, `MAINNET_START` in `rules.js` | 1796256000 | same as testnet | same as testnet |
 | Reward | halving, a quarter burned (section 8) | 10 N, flat | 10 N, flat | 10 N, flat |
 | Biggest block | 4,000,000 bytes | 1,000,000 bytes | 1,000,000 | 1,000,000 |
 | Difficulty follows | the last 60 blocks | the last 90 blocks | 90 | 90 |
@@ -29,11 +27,10 @@ smallest amount: 1 N = 100,000,000 units.
 
 `easiest = 2^256 / startWork - 1`. No target may be above it.
 
-The program runs the testnet unless told otherwise. From the 1.0.0 release on it runs the mainnet, and `--network testnet`
-the testnet. Ports and seeds are not
+The program runs the mainnet unless told otherwise. `--network testnet` runs the testnet. Ports and seeds are not
 rules: they are where a node listens and whom a new node dials first. The release also names
 `rehearsal` (`nostra-rehearsal-1`, ports 4250/4260): the rehearsal network run before the mainnet's start, with the
-mainnet's rules and its own first block. It ends once the mainnet runs.
+mainnet's rules and its own first block. It ends shortly after the mainnet's start.
 
 ## 2. Addresses
 
@@ -101,7 +98,7 @@ block              = header || payment || payment || ...
     Testnet: `881fecc45740a67df2500d23f90f1b94585047bb95a993954d31859586539826`.
   - **v2**, for every other network, the mainnet among them: the same parts after `"Nostra genesis v2\n"`, then
     `maxBlockSize, difficultyBlocks, longestWait, reserve (units), "newest" or "parent", maxBehind or "none", burn`.
-    Mainnet: none yet. It is published with the 1.0.0 release.
+    Mainnet: `cb1732f5204bf3b933d01f6a96f822279ccd11bceceb9ca20cd7baae2af72967`.
 
 So the reward schedule, the burn, the reserve, the block size and the difficulty numbers are all part of the first
 block's id. A node with any one of them different is on another network.
@@ -205,8 +202,8 @@ limit is a node rule, so it isn't part of the genesis id.
 **Checkpoints.** A release may carry checkpoints for a network: a height and the id of the block the network has
 there, with `minWork`, the chain's total work at the newest one. A node refuses a header at a checkpoint height with
 another id, and never moves to a branch that forks below its newest checkpoint that it has, caught up or not. A chain
-with less than `minWork` never counts as caught up. The mainnet starts with none, because it has no blocks yet; each
-later release adds one (`chain/checkpoint.js` proposes it from two nodes and refuses a release whose newest checkpoint
+with less than `minWork` never counts as caught up. The mainnet has none in 1.0.0, because that release
+was made before the first block; each later release adds one (`chain/checkpoint.js` proposes it from two nodes and refuses a release whose newest checkpoint
 is more than two weeks of blocks old). The testnet's are in `rules.js` (`TESTNET_CHECKPOINTS`, heights 500 to 3,350).
 Checkpoints are a node rule too: they aren't part of the genesis id, and a block is never valid because of one.
 
@@ -215,7 +212,7 @@ stop while the node has no other node to talk to, so a cut-off miner doesn't bui
 test networks don't pause. When the chain changes, payments from blocks that left it go back to the queue if they're
 still valid.
 
-**Settled.** Not a rule of blocks, but what the wallet, the explorer and `GET /api/status` call settled: on the mainnet
+**Settled.** Not a rule of blocks, but what the wallet, the explorer and `GET /api/network` call settled: on the mainnet
 100 blocks, the payment's own block counted. On the testnet, 7 (one more than `maxReorg`), and 30 for a large amount.
 While few computers mine, someone could rent enough power to rewrite recent blocks; waiting 100 blocks makes that cost
 far more. The number may come down in a later release, with the chain's own figures for changes of its tip.
@@ -250,7 +247,7 @@ pays out of it in this release. The swap needs a later upgrade, at a set block h
 out of it; every node would have to run that release.
 
 **Supply.** At most 1 billion N: the 500 million of the schedule and the 500 million reserve. This limit isn't a
-separate rule: it follows from the two. With the burn, fewer than 875 million can ever exist. `GET /api/status` shows
+separate rule: it follows from the two. With the burn, fewer than 875 million can ever exist. `GET /api/supply` shows
 what was mined, what was burned and the limit.
 
 All fees go to the miner. No part of a fee is burned: the burn applies to the scheduled reward only.
@@ -266,7 +263,8 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   changing the chain's rules.
 - **Queue:** at most 1,000 waiting, 10 per sender, counters in order. Best fee per byte first; when full, a better fee
   per byte pushes out the cheapest last payment of another sender. No payments from an account while its key change
-  waits, and no key change while its payments wait. Blocks are filled by bytes, up to 1 MB unless the miner chooses
+  waits, and no key change while its payments wait. A payment that arrives before the ones ahead of it is kept apart (10 for
+  one sender, 200 in all, at most 10 minutes) and goes in when they arrive. Blocks are filled by bytes, up to 1 MB unless the miner chooses
   more with `--fill` (up to the network's biggest block).
 - **Messages between nodes:** `type (1) || length (4) || body`.
 
@@ -287,8 +285,8 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   | 13 | get nodes | empty |
   | 14 | nodes | count 1, then up to 32 of: host length 1, host (at most 45), port 2 |
 
-  The low six bits of the hello's level say which types a node knows: 2 means all fourteen, 1 means up to 8 (0.3.4
-  and 0.3.5), and older versions send no mark. A node is never sent a type it doesn't know. The top bit (`0x80`) means
+  The low six bits of the hello's level say which types a node knows: 2 means all fourteen, 1 means up to 8
+  (0.3.4), and older versions send no mark. A node is never sent a type it doesn't know. The top bit (`0x80`) means
   "I don't set up protected links".
 - **Protected links.** When both hellos say level 2 and neither has the top bit, the node that dialled sends a link
   offer and the other answers. Both work out the same two keys from the X25519 and the ML-KEM-768 (FIPS 203) secrets
@@ -313,8 +311,10 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   2,000 of them. Blocks of a branch that hasn't won wait in memory up to 64 MB, oldest dropped first.
 - **Bans and places:** a node that breaks a rule is disconnected and banned for a day (nodes on the same computer only
   disconnected). At most 64 incoming connections (`--places` changes it), 8 from one address on a public node (so several nodes
-  behind one shared address still get in). A node keeps one connection to each other node: when it dials a node it
-  is already connected to under another address, it closes the extra one.
+  behind one shared address still get in). One connection to each other node is enough: when a node dials one it
+  found by itself and is already connected to it, it closes the extra one. Two nodes that were each told to dial the other
+  (the seeds) keep both. Two that dial each other at the same moment may keep both, or drop both and try again ten
+  minutes later; the fix for that comes with 1.0.1.
   Addresses given with `--reserve` (and the IP addresses given with `--peer`) always get in and are never pushed out.
   When every place is taken, a newcomer pushes out the incoming node that has gone longest without sending anything
   useful (a new header, block or payment; tip announcements don't count), if that is more than 60 seconds. When more

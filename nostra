@@ -1,7 +1,7 @@
 #!/bin/sh
-# nostra: mine, run a node, use the wallet and watch the live screen on the Nostra testnet.
+# nostra: mine, run a node, use the wallet and watch the live screen on Nostra (--network testnet: the testnet).
 #   nostra mine <address>     mine to an address (with no address: mine to your wallet, or make one first)
-#   nostra node [--public]    run a full node that helps the network, without mining (--public: others can connect; open port 4300)
+#   nostra node [--public]    run a full node that helps the network, without mining (--public: others can connect; open port 4200)
 #   nostra wallet new         make a wallet (nostra wallet help lists the other wallet commands)
 #   nostra tx <id>            look up one payment and check both of its signatures
 #   nostra watch              the live screen of a node that's already running

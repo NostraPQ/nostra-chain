@@ -1,0 +1,13 @@
+{
+  "name": "nostra",
+  "version": "1.0.0",
+  "description": "Nostra's own proof-of-work blockchain, where every payment needs two post-quantum signatures.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "author": "Nostra",
+  "homepage": "https://nostra.sh",
+  "engines": {
+    "node": ">=22"
+  }
+}

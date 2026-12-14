@@ -28,8 +28,10 @@ Rewards are paid in N on the Nostra mainnet, from a pool of 1,000,000 N in all.
 - The version, from `nostra version`.
 - Your reward address: a mainnet address, starting 0x, from your own wallet.
 
-We reply to every report. We never ask for your 24 words or your keys. Bugs that put no coins or nodes at risk can go
-in a normal issue.
+We reply to every report. We never ask for your 24 words or your keys.
+
+Everything that could be a security flaw goes in privately, also a small one: a bug that was shown in public first gets
+no reward. A normal issue is for typos, the docs and build problems. If you're not sure, report it privately.
 
 ## What is protected, and what isn't yet
 
@@ -60,7 +62,7 @@ Protected:
 
 Not protected yet:
 
-- The mainnet starts with no checkpoint, because there is no block yet to agree on. Until the first release that adds
+- Release 1.0.0 has no checkpoint for the mainnet, because it was made before the first block. Until the first release that adds
   one, a node that has just started, or was cut off from every other node, follows the chain with the most work until
   it has caught up.
 - A protected link checks the other node's key only when you give it, with `--peer host:port#<node key>`. Without it,
@@ -69,3 +71,5 @@ Not protected yet:
 - By default (`--links prefer`) a node talks plainly with a node that can't set up a protected link, such as an older
   version. `--links require` talks over protected links only.
 - The lowest fee is a node rule, not yet a block rule.
+- Two public nodes that dial each other at the same moment can both drop their connection, and try again ten minutes
+  later. Until then they reach each other through other nodes. The fix comes with 1.0.1.

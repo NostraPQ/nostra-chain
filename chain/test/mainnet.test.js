@@ -39,8 +39,18 @@ test('a payment counts as settled after 100 blocks on mainnet\'s rules, and that
   assert.deepEqual(settledAt(mainnetLike('x', 'x-1', rehearsal.startTime, { settled: 30 })), { usual: 30, large: 30 });
 });
 
-test('mainnet does not exist until its start time is set, and the rehearsal has its rules', () => {
-  assert.equal(Object.hasOwn(NETWORKS, 'mainnet'), false);
+test('mainnet has the decided rules and its own first block, and the rehearsal had the same rules', () => {
+  const { mainnet } = NETWORKS;
+  assert.deepEqual([mainnet.name, mainnet.port, mainnet.api, mainnet.test, mainnet.coin], ['nostra-mainnet-1', 4200, 4210, false, 'N']);
+  assert.equal(mainnet.genesis, 'cb1732f5204bf3b933d01f6a96f822279ccd11bceceb9ca20cd7baae2af72967');
+  assert.equal(mainnet.genesis, genesisFor(mainnet));
+  assert.deepEqual(mainnet.reward, { first: 11_891_171_993n, halving: 2_102_400, tail: 0n, burn: 25 });
+  assert.equal(reserveOf(mainnet), 500_000_000n * COIN);
+  assert.equal(supplyLimit(mainnet), 99_999_999_964_630_400n); // 999,999,999.646304 coins
+  assert.deepEqual(mainnet.seeds, MAINNET_SEEDS);
+  // The rehearsal ran the same rules under another name, start and ports.
+  const rulesOf = ({ blockSeconds, easiest, reward, maxBlockSize, difficultyBlocks, longestWait, reserve, easeFromNewest, maxBehind, maxReorg }) => ({ blockSeconds, easiest, reward, maxBlockSize, difficultyBlocks, longestWait, reserve, easeFromNewest, maxBehind, maxReorg });
+  assert.deepEqual(rulesOf(mainnet), rulesOf(rehearsal));
   const { name, blockSeconds, maxBlockSize, difficultyBlocks, longestWait, reserve, reward, pauseAlone, port, api, maxReorg, seeds } = rehearsal;
   assert.deepEqual({ name, blockSeconds, maxBlockSize, difficultyBlocks, longestWait, reserve, pauseAlone, port, api, maxReorg, seeds }, {
     name: 'nostra-rehearsal-1', blockSeconds: 60, maxBlockSize: 4_000_000, difficultyBlocks: 60, longestWait: 20, reserve: 500_000_000n * COIN,
