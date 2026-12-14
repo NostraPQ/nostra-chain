@@ -213,7 +213,7 @@ node check.js --url https://example.org/api   # a node somewhere else
 
 It looks for: fewer peers than `--peers` (default 1), no block for `--late` minutes (default 30), the chain changing by `--depth` blocks or more (default 2), a branch with more work the node refuses to follow, a node that hasn't caught up, no answer, or a node on the wrong network. `--compare <url>` also checks that another node agrees on an old block. `--folder <path>` also checks the disk has `--disk` GB free (default 5). `--state <file>` remembers the last run, so each problem is reported once. It ends with exit code 1 if something is wrong, so a timer or alarm service can run it and pass the lines on. It changes nothing.
 
-To push a problem to a phone: set `NOSTRA_ALARM_URL` to a push service's address in the environment, so the topic is in no command and no log, and give the node a `--name`. `--push-test` sends one test push and stops.
+To push a problem to a phone: set `NOSTRA_ALARM_URL` to a push service's address in the environment, so the topic is in no command and no log, and give the node a `--name`. `--again 60` pushes again after this many minutes if a problem is still there, instead of only once. `--push-test` sends one test push and stops.
 
 `checkpoint.js` proposes the next checkpoint for `rules.js`: a block well under the tip, read from two nodes that must agree on it. It changes nothing; the lines it prints go into `rules.js` by hand, and then every test runs again.
 
