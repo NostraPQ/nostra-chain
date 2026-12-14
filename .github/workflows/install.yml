@@ -1,0 +1,169 @@
+# Does Nostra install and run on a clean Windows, Mac and Linux computer, the way the website says?
+# It installs, makes a throwaway wallet, and runs a node for a minute until it has blocks from the network. It never mines.
+#
+# Once a day it checks the installer that is online. By hand (Actions, install, Run workflow) it can also check the code
+# in this repository on Windows, before a release.
+name: install
+
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: 'installer: the one on nostra.sh, on three systems. code: this repository, on Windows'
+        type: choice
+        options: [installer, code]
+        default: installer
+      network:
+        description: 'The network the node joins'
+        type: choice
+        options: [mainnet, testnet]
+        default: mainnet
+      version:
+        description: 'The version it must be. Empty: the version in this repository'
+        type: string
+        default: ''
+  schedule:
+    - cron: '17 5 * * *' # every day, 05:17 UTC
+
+permissions:
+  contents: read
+
+env:
+  WHAT: ${{ inputs.what || 'installer' }}
+  NETWORK: ${{ inputs.network || 'mainnet' }}
+  VERSION: ${{ inputs.version }}
+  NOSTRA_PASSWORD: a throwaway password for this check # the wallet made here is thrown away with the computer
+
+jobs:
+  install:
+    name: ${{ inputs.what || 'installer' }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.what == 'code' && '["windows-latest"]' || '["windows-latest", "macos-latest", "ubuntu-latest"]') }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # --- The code in this repository ---
+      - name: Keep the files as they are (Git on Windows changes line endings)
+        if: inputs.what == 'code'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        if: inputs.what == 'code'
+
+      # --- The installer, as on the website ---
+      - name: Install (Windows PowerShell)
+        if: inputs.what != 'code' && runner.os == 'Windows'
+        shell: powershell
+        run: irm https://nostra.sh/install.ps1 | iex
+      - name: Install (Mac and Linux)
+        if: inputs.what != 'code' && runner.os != 'Windows'
+        shell: bash
+        run: curl -fsSL https://nostra.sh/install.sh | sh
+      - name: A new window finds the nostra command (Windows)
+        if: inputs.what != 'code' && runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:Path = $env:Path + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          nostra version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: A new terminal finds the nostra command (Mac and Linux)
+        if: inputs.what != 'code' && runner.os != 'Windows'
+        shell: bash
+        run: '"${SHELL:-/bin/bash}" -ilc "command -v nostra && nostra version" < /dev/null'
+
+      - name: The nostra command for the steps below
+        if: ${{ !cancelled() }}
+        shell: node {0}
+        run: |
+          const folder = process.env.WHAT === 'code' ? process.env.GITHUB_WORKSPACE : require('node:path').join(require('node:os').homedir(), 'nostra', 'bin');
+          require('node:fs').appendFileSync(process.env.GITHUB_PATH, `${folder}\n`);
+
+      # --- The checks, the same for all ---
+      - name: It is the right version
+        if: ${{ !cancelled() }}
+        shell: node {0}
+        run: |
+          (async () => {
+            const { execSync } = require('node:child_process');
+            const here = 'https://raw.githubusercontent.com/NostraPQ/nostra-chain/main/package.json';
+            const wanted = `nostra ${process.env.VERSION || (await (await fetch(here)).json()).version}`;
+            const said = execSync('nostra version', { encoding: 'utf8' }).trim();
+            console.log(`It says "${said}", and it should say "${wanted}".`);
+            if (said !== wanted) process.exit(1);
+          })();
+
+      - name: It makes a wallet and opens it again
+        if: ${{ !cancelled() }}
+        shell: node {0}
+        run: |
+          const { execSync } = require('node:child_process');
+          const { existsSync } = require('node:fs');
+          const run = command => execSync(command, { encoding: 'utf8' });
+          console.log(run('nostra wallet new')); // without a keyboard it doesn't show the 24 words
+          const address = run('nostra wallet address').trim();
+          if (!/^0x[0-9a-f]{64}$/.test(address)) throw new Error(`This is not an address: ${address}`);
+          run('nostra wallet export-backup copy-of-the-wallet.json'); // needs the right password, so it opens the wallet
+          if (!existsSync('copy-of-the-wallet.json')) throw new Error('There is no copy of the wallet.');
+          console.log('The wallet opens with its password.');
+
+      - name: A node joins the network and gets blocks (it never mines)
+        if: ${{ !cancelled() }}
+        shell: node {0}
+        run: |
+          const { spawn, execFileSync } = require('node:child_process');
+          const { NETWORK } = process.env, windows = process.platform === 'win32';
+          const api = `http://127.0.0.1:${NETWORK === 'mainnet' ? 4210 : 4310}/api/status`;
+          const node = spawn(`nostra node --plain --network ${NETWORK}`, { shell: true, detached: !windows, stdio: ['ignore', 'inherit', 'inherit'] });
+          let over = false;
+          const end = (code, words) => {
+            if (over) return;
+            over = true;
+            try { windows ? execFileSync('taskkill', ['/pid', String(node.pid), '/t', '/f']) : process.kill(-node.pid, 'SIGTERM'); } catch {}
+            console.log(`\n${words}`);
+            setTimeout(() => process.exit(code), 2000);
+          };
+          node.on('exit', code => end(1, `The node stopped by itself, with code ${code}.`));
+          const started = Date.now();
+          let last = null;
+          setInterval(async () => {
+            try { last = await (await fetch(api, { signal: AbortSignal.timeout(3000) })).json(); } catch {}
+            const seconds = Math.round((Date.now() - started) / 1000);
+            const facts = last ? `${last.network}, block ${last.height}, connected to ${last.peers} other nodes` : 'no answer from the node';
+            if (last?.mining) return end(1, 'This node mines. It must not, here.');
+            if (last && last.network !== `nostra-${NETWORK}-1`) return end(1, `Wrong network: ${last.network}.`);
+            if (seconds >= 60 && last?.peers > 0 && last.height > 0) return end(0, `Good after ${seconds} seconds: ${facts}.`);
+            if (seconds >= 150) end(1, `Not good after ${seconds} seconds: ${facts}.`);
+          }, 2000);
+
+      # --- Once more, as an update ---
+      - name: Install again over it, in PowerShell 7. The wallet stays (Windows)
+        if: ${{ !cancelled() && inputs.what != 'code' && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $wallet = "$HOME\nostra\wallet.json"
+          $before = (Get-FileHash $wallet).Hash
+          irm https://nostra.sh/install.ps1 | iex
+          if ((Get-FileHash $wallet).Hash -ne $before) { throw 'The wallet file changed.' }
+          nostra version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Install again over it. The wallet stays (Mac and Linux)
+        if: ${{ !cancelled() && inputs.what != 'code' && runner.os != 'Windows' }}
+        shell: bash
+        run: |
+          cp "$HOME/nostra/wallet.json" wallet-before.json
+          curl -fsSL https://nostra.sh/install.sh | sh
+          cmp "$HOME/nostra/wallet.json" wallet-before.json
+          nostra version
+
+      - name: The wallet and command tests on Windows (for information, a failure here doesn't turn this run red)
+        if: ${{ !cancelled() && inputs.what == 'code' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node --test --test-concurrency=1 chain/test/cli.test.js chain/test/wallet.test.js chain/test/wallet-names.test.js chain/test/store.test.js
+        env:
+          NOSTRA_PASSWORD: '' # the tests bring their own
