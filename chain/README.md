@@ -222,7 +222,7 @@ Behind a web server, such as Caddy, the faucet reads the visitor from the `X-For
 | `start.js` | `--network` | `testnet` aims for a block every 60 seconds. `local` aims for 5, starts faster and is only for this computer | `testnet` |
 | | `--port` | Where other nodes connect | 4300 |
 | | `--api` | Where the API answers | 4310 |
-| | `--peer` | Another node: a port on this computer, or an address like `node.example.org:4300`. Can be used more than once | `nostra.sh:4300` on the testnet |
+| | `--peer` | Another node: a port on this computer, or an address like `node.example.org:4300`. A node key can follow it, after `#`, to only talk to that node and check it proves the key: `node.example.org:4300#<64 characters>`. Can be used more than once | `nostra.sh:4300` on the testnet |
 | | `--public` | Lets nodes on other computers connect | off |
 | | `--links` | Protected links between nodes: `prefer` uses one with every node that can and a plain link otherwise, `require` takes protected links only, `off` none | `prefer` |
 | | `--only-peers` | Talks only to the nodes given with `--peer` (or the seeds), and doesn't look for more | off |
