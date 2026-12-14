@@ -95,6 +95,8 @@ nostra node --public
 
 `--public` lets nodes on other computers connect to yours. Open port 4300 (TCP) in your router or firewall so they can reach it. Without `--public`, your node only connects out. The live screen shows peers, height, whether it's synced, the blocks it has passed on, and uptime. The API stays on this computer either way.
 
+Two nodes that both support it set up a protected link: they agree on keys with post-quantum cryptography, and every message between them is then encrypted and each node proves its own key. `--links require` only takes such links, `off` turns them off, and `prefer` (the default) uses one with every node that can and talks plainly with the rest. The key that proves this node is kept in `node-key.json`, next to the blocks: a secret of this computer, not inside the wallet, and it doesn't need the 24 words to back up.
+
 A public node takes up to 64 nodes connecting in. `--places 200` raises that, and `--places 16` lowers it.
 
 ### A reward address for your node
