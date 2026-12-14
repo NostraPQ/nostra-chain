@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: 'installer: the one on nostra.sh, on three systems. code: this repository, on Windows'
+        description: 'installer: from nostra.sh, on three systems. installer-from-github: the same from the GitHub release. code: this repository, on Windows'
         type: choice
-        options: [installer, code]
+        options: [installer, installer-from-github, code]
         default: installer
       network:
         description: 'The network the node joins'
@@ -32,6 +32,7 @@ env:
   WHAT: ${{ inputs.what || 'installer' }}
   NETWORK: ${{ inputs.network || 'mainnet' }}
   VERSION: ${{ inputs.version }}
+  RELEASE: https://github.com/NostraPQ/nostra-chain/releases/download/v1.0.0 # for installer-from-github
   NOSTRA_PASSWORD: a throwaway password for this check # the wallet made here is thrown away with the computer
 
 jobs:
@@ -63,9 +64,12 @@ jobs:
             socket.setTimeout(20_000, () => end('NO ANSWER')).on('connect', () => end('open')).on('error', error => end(error.code));
           });
           (async () => {
-            const [site] = await Promise.all([reach('nostra.sh', 443), reach('nostra.sh', 80), reach('nostra.sh', 4300), reach('github.com', 443)]);
+            // 4300: the testnet's seed. 4200: the mainnet's three seeds, each on a server of its own.
+            const [site] = await Promise.all([reach('nostra.sh', 443), reach('nostra.sh', 80), reach('nostra.sh', 4300), reach('seed1.nostra.sh', 4200),
+              reach('seed2.nostra.sh', 4200), reach('seed3.nostra.sh', 4200), reach('github.com', 443)]);
             if (site) return;
             console.log('This computer gets no connection to nostra.sh.');
+            if (process.env.WHAT === 'installer-from-github') return; // it doesn't need it
             process.exit(1);
           })();
 
@@ -80,11 +84,15 @@ jobs:
       - name: Install (Windows PowerShell)
         if: inputs.what != 'code' && runner.os == 'Windows'
         shell: powershell
-        run: irm https://nostra.sh/install.ps1 | iex
+        run: |
+          if ($env:WHAT -eq 'installer-from-github') { $env:NOSTRA_BASE = $env:RELEASE; irm "$env:RELEASE/install.ps1" | iex }
+          else { irm https://nostra.sh/install.ps1 | iex }
       - name: Install (Mac and Linux)
         if: inputs.what != 'code' && runner.os != 'Windows'
         shell: bash
-        run: curl -fsSL https://nostra.sh/install.sh | sh
+        run: |
+          if [ "$WHAT" = installer-from-github ]; then curl -fsSL "$RELEASE/install.sh" | NOSTRA_BASE="$RELEASE" sh
+          else curl -fsSL https://nostra.sh/install.sh | sh; fi
       - name: A new window finds the nostra command (Windows)
         if: inputs.what != 'code' && runner.os == 'Windows'
         shell: powershell
@@ -173,7 +181,8 @@ jobs:
         run: |
           $wallet = "$HOME\nostra\wallet.json"
           $before = (Get-FileHash $wallet).Hash
-          irm https://nostra.sh/install.ps1 | iex
+          if ($env:WHAT -eq 'installer-from-github') { $env:NOSTRA_BASE = $env:RELEASE; irm "$env:RELEASE/install.ps1" | iex }
+          else { irm https://nostra.sh/install.ps1 | iex }
           if ((Get-FileHash $wallet).Hash -ne $before) { throw 'The wallet file changed.' }
           nostra version
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -182,7 +191,8 @@ jobs:
         shell: bash
         run: |
           cp "$HOME/nostra/wallet.json" wallet-before.json
-          curl -fsSL https://nostra.sh/install.sh | sh
+          if [ "$WHAT" = installer-from-github ]; then curl -fsSL "$RELEASE/install.sh" | NOSTRA_BASE="$RELEASE" sh
+          else curl -fsSL https://nostra.sh/install.sh | sh; fi
           cmp "$HOME/nostra/wallet.json" wallet-before.json
           nostra version
 
