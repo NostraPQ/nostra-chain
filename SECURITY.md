@@ -50,7 +50,8 @@ Protected:
   testnet links are not encrypted.
 - A node that has caught up never rewrites more than 30 of its own blocks on the mainnet (6 on the testnet), so a
   private miner can't reverse a payment with more confirmations than that. The wallet counts a mainnet payment as
-  final after 100 blocks.
+  final after 100 blocks. The limit holds for a node that has caught up: a node that just started, also after a restart,
+  follows the chain with the most work until it has caught up.
 - A new node finds the network through three starter nodes on separate servers (one on the testnet). Every release
   after the first adds a checkpoint and a lowest amount of work, so a new node can't be held on a made-up chain. The
   testnet has these already.

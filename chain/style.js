@@ -21,6 +21,7 @@ export const cut = (text, size) => (width(text) <= size ? text : [...visible(tex
 // The word comes from the network's id or name: 'nostra-testnet-1', 'Nostra testnet' or 'testnet' all give TESTNET.
 export const netWord = name => {
   const text = String(name ?? '');
+  if (/rehearsal/i.test(text)) return 'REHEARSAL'; // before MAINNET: its title is 'Nostra mainnet rehearsal'
   if (/testnet/i.test(text)) return 'TESTNET';
   if (/instant/i.test(text)) return 'INSTANT';
   if (/local/i.test(text)) return 'LOCAL';

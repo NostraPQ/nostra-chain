@@ -1,4 +1,4 @@
-// Gives free testnet N from its own wallet, which is filled by mining.
+// Gives free coins of its network (testnet N on the testnet) from its own wallet, which is filled by mining.
 import { Worker } from 'node:worker_threads';
 import { decodeAddress } from './address.js';
 import { Limits } from './limits.js';
@@ -41,9 +41,9 @@ export class Faucet {
       throw new TooMany('Many people are asking right now. Try again after the next block.');
     }
     // The chain itself remembers who got a gift, so this limit also holds after the node was started again.
-    if (this.gaveToday(address)) throw new TooMany('This address already had testnet N today. Try again in a day.');
+    if (this.gaveToday(address)) throw new TooMany(`This address already had ${this.chain.network.coin} today. Try again in a day.`);
     const forAddress = this.limits.take(`address ${address}`, PER_ADDRESS, DAY);
-    if (!forAddress) throw new TooMany('This address already had testnet N today. Try again in a day.');
+    if (!forAddress) throw new TooMany(`This address already had ${this.chain.network.coin} today. Try again in a day.`);
     const forVisitor = this.limits.take(visitor, PER_VISITOR, DAY);
     // Worded differently on purpose (never "already had"): the address itself got nothing, so a wallet must not
     // start its one-day countdown for it. The faucet page shows both answers as "claimed today".

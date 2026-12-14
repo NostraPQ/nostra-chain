@@ -7,7 +7,7 @@ import { decodeAddress, encodeAddress } from './address.js';
 import { concat, fromHex, fromNumber, text, toHex, toNumber } from './bytes.js';
 import { decodePayments, sizeOf } from './payment.js';
 import { Refused } from './refused.js';
-import { genesisOf, MAX_BLOCK_SIZE, SCRYPT } from './rules.js';
+import { genesisOf, maxBlockSizeOf, SCRYPT } from './rules.js';
 
 const VERSION = 1;
 export const HEADER_SIZE = 117;
@@ -50,7 +50,7 @@ function fits(body) {
 // Checks the size and that the payments belong to this header, before reading each payment.
 export function decodeBlock(bytes, network) {
   const body = bytes.subarray(HEADER_SIZE);
-  if (bytes.length < HEADER_SIZE || bytes.length > MAX_BLOCK_SIZE || !fits(body)) {
+  if (bytes.length < HEADER_SIZE || bytes.length > maxBlockSizeOf(network) || !fits(body)) {
     throw new Refused('This block has the wrong size.', { cheat: true });
   }
   const header = decodeHeader(bytes.subarray(0, HEADER_SIZE));

@@ -4,8 +4,19 @@ import { concat } from '../bytes.js';
 import { Chain } from '../chain.js';
 import { createKeys, keysAddress, signKeyChange, signPayment } from '../payment.js';
 import { NETWORKS } from '../rules.js';
+import { createServer } from 'node:net';
 
 export const network = NETWORKS.instant;
+
+// A port nothing listens on right now, chosen by the system, so a test never collides with another program on the
+// same computer (a local preview server, say).
+export async function freePort() {
+  const server = createServer();
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  await new Promise(resolve => server.close(resolve));
+  return port;
+}
 
 const made = new Map();
 export function person(name) {

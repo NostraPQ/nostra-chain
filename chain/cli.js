@@ -2,10 +2,22 @@
 // Printing only. Nothing here touches the chain. Colour comes from style.js, so NO_COLOR is respected.
 import { bold, dim, light, lilac } from './style.js';
 
-export const HELP = `Nostra miner and node, for the Nostra testnet (testnet software).
+// What kind of network this is, for the words: 'main' has real coins, 'rehearsal' has mainnet's rules and test coins.
+export const kindOf = network => (network?.test === false ? 'main' : /rehearsal/i.test(network?.name ?? '') ? 'rehearsal' : 'test');
+const coinOf = network => network?.coin ?? 'testnet N';
+const ABOUT = {
+  test: network => `for the ${network.title} (testnet software)`,
+  rehearsal: network => `for the ${network.title} (test coins)`,
+  main: () => 'for the Nostra mainnet',
+};
+const seedText = seeds => (seeds?.length > 1 ? 'the network\'s seed nodes' : seeds?.length ? seeds[0] : 'none');
+const otherNetworks = key => (key === 'testnet' ? 'or local for one computer' : 'testnet, or local');
+
+// The --help text for a release whose default network is `network`, known by the short name `key` (rules.js).
+export const help = (network, key = 'testnet') => `Nostra miner and node, ${ABOUT[kindOf(network)](network)}.
 
 Commands
-  nostra mine [0x...]     mine testnet N to an address, or to your wallet
+  nostra mine [0x...]     mine ${coinOf(network)} to an address, or to your wallet
                           (the first time, it offers to make a wallet)
   nostra node             run a full node that helps the network, no mining
   nostra wallet <cmd>     new, list, overview, balance, send, history ...
@@ -18,14 +30,14 @@ Commands
 Options for mine and node
   --threads <n>           mining threads (default: all cores but one)
   --plain                 log lines and a status line, no live screen
-  --public                let other nodes connect in (open port 4300)
+  --public                let other nodes connect in (open port ${network.port})
   --places <n>            how many nodes may connect in (default 64)
-  --reward <0x...>        announce an address for node rewards
-  --peer <host:port>      a node to join (default: nostra.sh:4300)
-  --port <n>              port for other nodes (default 4300)
-  --api <n>               local API port (default 4310)
+  --fill <MB>             how full this node mines its blocks (default 1)
+${kindOf(network) === 'test' ? '  --reward <0x...>        announce an address for node rewards\n' : ''}  --peer <host:port>      a node to join (default: ${seedText(network.seeds)})
+  --port <n>              port for other nodes (default ${network.port})
+  --api <n>               local API port (default ${network.api})
   --folder <path>         where blocks are saved
-  --network <name>        testnet (default), or local for one computer
+  --network <name>        ${key} (default), ${otherNetworks(key)}
   --help, -h              show this text
   --version, -v           show the version
 
@@ -39,7 +51,7 @@ Ctrl+C stops the node. The chain is saved, so the next start continues.`;
 export const banner = ({ network, version, address, reward, threads, port, api, folder, public: open }) => [
   '',
   `  ${bold(lilac('NOSTRA'))}  ${dim(`miner and node v${version}`)}`,
-  `  ${dim('Network'.padEnd(10))}${network.name} (test network)`,
+  `  ${dim('Network'.padEnd(10))}${network.name}${{ test: ' (test network)', rehearsal: ' (rehearsal: test coins, not the mainnet)', main: '' }[kindOf(network)]}`,
   `  ${dim('Mining'.padEnd(10))}${address ? `${threads} thread${threads === 1 ? '' : 's'}` : 'off (full node only)'}`,
   ...(address ? [`  ${dim('Rewards'.padEnd(10))}${address}`] : []),
   ...(reward ? [`  ${dim('Announces'.padEnd(10))}${reward}`] : []),
@@ -80,16 +92,18 @@ export const statusLine = (status, now = new Date()) => {
     : status.synced === false ? `syncing${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`
     : 'synced';
   const parts = [`#${Number(status.height ?? 0).toLocaleString('en-GB')}`, state, `peers ${status.peers ?? 0}`];
-  if (m) parts.push(rate(m.hashrate), `found ${m.thisNode ?? 0}`, ...(m.earned !== undefined ? [`earned ${coins(m.earned)} N`] : []));
+  // While syncing, blocks mined on the old tip are counted for a moment and then dropped: show no count until synced.
+  if (m) parts.push(rate(m.hashrate), ...(state.startsWith('syncing') ? ['found: once synced']
+    : [`found ${m.thisNode ?? 0}`, ...(m.earned !== undefined ? [`earned ${coins(m.earned)} N`] : [])]));
   parts.push(`up ${span(status.uptime ?? 0)}`);
   return `${time}  ${light(parts.join('  '))}`;
 };
 
-export const GUIDE = `First run: this will make a wallet for your testnet N.
+export const guide = network => `First run: this will make a wallet for your ${coinOf(network)}.
   - Pick a password of at least 16 characters. A few random words are fine.
   - The password locks the wallet file on this computer. It cannot be reset.
   - You will see your 24 backup words once. Write them down and keep them private.
-  - Treat the wallet like a real one: keep the words and password safe.`;
+  - ${kindOf(network) === 'main' ? 'These coins are real. Nobody can reset the password or bring the words back for you.' : 'Treat the wallet like a real one: keep the words and password safe.'}`;
 
 // The messages for a wrong command line, each with the fix.
 export function optionProblem(error) {
@@ -104,6 +118,12 @@ export function optionProblem(error) {
 
 // The words after the options: at most one, an address to mine to. `nostra mine --threads 1 0x...` works as well as
 // `nostra mine 0x... --threads 1`. A node started with `nostra node` doesn't mine, so it takes none.
+// `nostra mine` with no address and no terminal to ask on (a service, a script): the node runs without mining, and
+// this line says why, so the "Mining off" line isn't a puzzle.
+export const noMiningHint = hasWallet => hasWallet
+  ? 'Not mining: no address was given, and with no terminal there is no one to ask. Use: nostra mine 0x... (nostra wallet address shows yours)'
+  : 'Not mining: no address was given and there is no wallet. Run nostra wallet new, then nostra mine (or nostra mine 0x...)';
+
 export function addressFrom(positionals, { mine, command } = {}) {
   if (!positionals.length) return mine;
   const [word, ...rest] = positionals;

@@ -13,28 +13,30 @@ import { startNode } from './node.js';
 import { QUICK, SEASON } from './nodes.js';
 import { readPeer } from './peers.js';
 import { leaveScreen, splash, startScreen, wantsScreen } from './screen.js';
-import { NETWORKS } from './rules.js';
+import { DEFAULT_NETWORK, maxBlockSizeOf, NETWORKS } from './rules.js';
 import { openWallet, readWallet } from './wallet-file.js';
-import { GUIDE, HELP, addressFrom, banner, optionProblem, statusLine } from './cli.js';
+import { guide, help, addressFrom, banner, noMiningHint, optionProblem, statusLine } from './cli.js';
 import { readFileSync } from 'node:fs';
 
-const SEED = 'nostra.sh:4300'; // the testnet's seed node, used when no --peer is given
 const VERSION = JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8')).version;
 const argv = process.argv.slice(2);
-if (argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(0); }
+if (argv.includes('--help') || argv.includes('-h')) { console.log(help(NETWORKS[DEFAULT_NETWORK], DEFAULT_NETWORK)); process.exit(0); }
 if (argv.includes('--version') || argv.includes('-v')) { console.log(`nostra ${VERSION}`); process.exit(0); }
 let parsed;
 try {
   parsed = parseArgs({
   allowPositionals: true, // one address to mine to, after the options too: nostra mine --threads 1 0x...
   options: {
-    network: { type: 'string', default: 'testnet' }, // testnet, or local for trying things on one computer
+    network: { type: 'string', default: DEFAULT_NETWORK }, // or local, for trying things on one computer
     port: { type: 'string' }, // where other nodes connect: 4300 unless told otherwise
     api: { type: 'string' }, // 4310 unless told otherwise
     peer: { type: 'string', multiple: true, default: [] }, // another node: a port on this computer, or an address like node.example.org:4300
+    links: { type: 'string' }, // protected links between nodes: prefer (with every node that can), require (only those), or off
+    'only-peers': { type: 'boolean', default: false }, // talk to the nodes given with --peer (or the seeds) and no others: don't look for more
     public: { type: 'boolean', default: false }, // lets nodes on other computers connect
     reserve: { type: 'string', multiple: true, default: [] }, // the IP address of a known node: it always gets a place
     places: { type: 'string', default: '64' }, // how many nodes may connect in at once
+    fill: { type: 'string', default: '1' }, // MB of a block this node's miner fills, up to the network's block size
     reward: { type: 'string' }, // an address to announce for node rewards: other nodes see it, and the seed node counts its time up
     'count-nodes': { type: 'boolean', default: false }, // keep the node count, as the seed node does (nodes.js)
     'count-from': { type: 'string' }, // with --count-nodes: time before this moment doesn't count, like 2026-12-10T05:00:00Z
@@ -67,14 +69,17 @@ const ask = async question => {
 
 // No --mine in a terminal: offer to mine to the wallet, or to make one first.
 async function offerWallet(network) {
-  if (values.mine || values.faucet || process.env.NOSTRA_NO_OFFER || !process.stdin.isTTY || !process.stdout.isTTY || values.network === 'local') return;
+  if (values.mine || values.faucet || process.env.NOSTRA_NO_OFFER) return;
   const file = resolve(process.env.NOSTRA_WALLET ?? 'wallet.json');
+  const terminal = process.stdin.isTTY && process.stdout.isTTY;
+  if (!terminal && process.env.NOSTRA_COMMAND === 'mine') say(noMiningHint(existsSync(file)));
+  if (!terminal || values.network === 'local') return;
   if (existsSync(file)) {
     const { address } = readWallet(file);
     if (await ask(`Mine to your wallet ${address.slice(0, 10)}…${address.slice(-4)}? [Y/n] `)) values.mine = address;
     return;
   }
-  console.log(GUIDE + '\n');
+  console.log(guide(NETWORKS[values.network]) + '\n');
   if (!await ask('No address to mine to. Make a wallet now and mine to it? [Y/n] ')) return;
   const made = spawnSync(process.execPath, [join(import.meta.dirname, 'wallet.js'), 'new', '--file', file, '--network', network], { stdio: 'inherit' });
   if (made.status !== 0 || !existsSync(file)) throw new Error('No wallet was made, so the node starts without mining.');
@@ -120,13 +125,15 @@ try {
     if (!(countFrom > 0)) throw new Error("The time after --count-from isn't right. Write it like 2026-12-10T05:00:00Z.");
   }
   for (const address of values.reserve) if (!isIP(address)) throw new Error('--reserve must be an IP address, like 203.0.113.7.');
-  const peers = values.peer.length ? values.peer : values.network === 'testnet' ? [SEED] : [];
+  if (values.links && !['off', 'prefer', 'require'].includes(values.links)) throw new Error('--links must be prefer, require or off.');
+  const peers = values.peer.length ? values.peer : network.seeds ?? []; // the network's own seed nodes, when no --peer is given
   // Nodes we connect to by IP address get a reserved place too, for when they connect to us.
   const reserve = [...values.reserve, ...peers.map(peer => readPeer(peer).host).filter(host => isIP(host) && host !== '127.0.0.1')];
   const port = number('port', values.port ?? String(network.port), 65535);
   const api = number('api', values.api ?? String(network.api), 65535);
   const threads = number('threads', values.threads, 64);
   const maxInbound = number('places', values.places, 1000);
+  const fill = Math.min(number('fill', values.fill, 64) * 1_000_000, maxBlockSizeOf(network)); // a block rule caps it anyway
   folder = values.folder ?? join(process.env.NOSTRA_DATA ?? join(import.meta.dirname, 'data'), `${values.network}-${port}`);
   showScreen = wantsScreen(values);
   if (showScreen) splash('Opening the chain…');
@@ -135,6 +142,8 @@ try {
     peers: peers.map(peer => readPeer(peer) && peer),
     folder,
     open: values.public,
+    ...(values.links && { links: values.links }),
+    find: Boolean(network.seeds?.length) && !values['only-peers'], // on a public network a node looks for more nodes than its seeds
     reserve,
     maxInbound,
     mine: values.mine,
@@ -143,11 +152,14 @@ try {
     faucet: values.faucet && await openWallet(values.faucet),
     site: values.site,
     threads,
+    fill,
   });
   if (!showScreen) console.log(banner({ network, version: VERSION, address: values.mine, reward: values.reward, threads, port, api, folder, public: values.public }));
   log(`Running on ${network.name} at block ${node.chain.tip.height}. API on port ${api}.`);
   if (values.public) log(`Other nodes can connect on port ${port}. Open it in your router or firewall.`);
   else if (values.network !== 'local') log(`Outgoing connections only. To accept other nodes: --public, port ${port}.`);
+  if (node.peers.links === 'off') log('Protected links are off: this node talks to other nodes without encryption.');
+  else log(`Protected links: ${node.peers.links === 'require' ? 'only' : 'with every node that can'}. This node's key: ${node.peers.key.id}`);
   if (values.reward) log(`Announcing ${values.reward.slice(0, 10)}…${values.reward.slice(-4)} for node rewards.`);
   if (values['count-nodes']) log('Counting the nodes that announce a reward address. The count is in nodes.json, next to the blocks.');
   if (countFrom) log(`Time before ${values['count-from']} doesn't count.`);
@@ -174,7 +186,8 @@ try {
     told = true;
     const host = readPeer(peers[0]).host;
     const online = isIP(host) || await lookup(host).then(() => true, () => false);
-    log(online ? `${peers[0]} doesn't answer yet. The node keeps trying.` : `Can't find ${host}. Is this computer online? The node keeps trying.`);
+    const who = peers.length > 1 ? `None of the ${peers.length} nodes this node dials answers yet` : `${peers[0]} doesn't answer yet`;
+    log(online ? `${who}. The node keeps trying.` : `Can't find ${host}. Is this computer online? The node keeps trying.`);
   }, 20_000).unref();
 
   let stopping = false;

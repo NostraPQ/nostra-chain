@@ -8,12 +8,12 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { startNode } from '../node.js';
 import { NETWORKS, REWARD_WAIT } from '../rules.js';
-import { mine, mineMany, person, until } from './helpers.js';
+import { freePort, mine, mineMany, person, until } from './helpers.js';
 
 const ben = person('ben');
 const PASSWORD = 'only for this test 123';
 const ADDRESS = /0x[0-9a-f]{64}/;
-let port = 4340; // each test gets its own API port
+let port; // each test gets its own free API port
 
 function temp(t) {
   const folder = mkdtempSync(join(import.meta.dirname, '.tmp-'));
@@ -21,7 +21,7 @@ function temp(t) {
   return folder;
 }
 async function withNode(t, folder) {
-  const node = await startNode({ network: { ...NETWORKS.instant }, folder: join(folder, 'node'), port: 4304, api: ++port });
+  const node = await startNode({ network: { ...NETWORKS.instant }, folder: join(folder, 'node'), port: 4304, api: (port = await freePort()) });
   t.after(() => node.close());
   return node;
 }
@@ -217,10 +217,10 @@ test('overview, send that waits for its block, and tx with both signatures check
 
 test('with no node, the wallet says so in plain words', async t => {
   const folder = temp(t);
-  port = 4349; // nothing listens here
+  port = await freePort(); // nothing listens here
   const wallet = walletIn(folder);
   const address = (await wallet('new')).match(ADDRESS)[0];
-  await assert.rejects(wallet('balance'), /No node answers at http:\/\/127\.0\.0\.1:4349\/api\. Start one first \(nostra node, or nostra mine\)/);
+  await assert.rejects(wallet('balance'), new RegExp(`No node answers at http://127\\.0\\.0\\.1:${port}/api\\. Start one first \\(nostra node, or nostra mine\\)`));
   await assert.rejects(wallet('overview', '--json'), /\{"error":"No node answers/);
   await assert.rejects(wallet('send', ben.address, '1', '--yes'), /No node answers/);
   // What needs no node still works.

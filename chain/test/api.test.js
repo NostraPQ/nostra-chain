@@ -39,7 +39,7 @@ test('the API answers everything the explorer and wallet app need', async t => {
   const work = String(chain.tip.work);
   assert.deepEqual(status, {
     sync: { work, best: work }, // with no peers, the best known is this node's own chain
-    network: network.name, genesis: network.genesis, height: 21, tip: chain.tip.id, difficulty: '1', peers: 0, synced: false, miningPaused: false, mining: null, waiting: 0, relayed: { in: 0, out: 0 }, public: false, minFee: '132100', feePerKB: '10000',
+    network: network.name, genesis: network.genesis, height: 21, tip: chain.tip.id, difficulty: '1', peers: 0, links: { mode: 'prefer', protected: 0, plain: 0 }, known: 0, nodeKey: node(chain).peers.key.id, synced: false, miningPaused: false, mining: null, waiting: 0, refusedTries: 0, relayed: { in: 0, out: 0 }, public: false, minFee: '132100', feePerKB: '10000',
     features: { keyChange: true, keysOnce: true },
   });
 
@@ -69,8 +69,9 @@ test('the API answers everything the explorer and wallet app need', async t => {
   assert.deepEqual([mined.count, mined.blocks[0].height], [1, 22]);
   assert.deepEqual(account, {
     address: ben.address, balance: String(2n * COIN + REWARD + 200_000n), spendable: String(2n * COIN), nonce: '0', nextNonce: '0',
-    keysStored: false, generation: 0, keyChangeWaiting: false, count: 1, payments: [{ ...expected, height: 22, time: chain.best[22].time, confirmations: 2 }],
+    keysStored: false, generation: 0, keyChangeWaiting: false, refusedTries: 0, count: 1, sent: '0', payments: [{ ...expected, height: 22, time: chain.best[22].time, confirmations: 2 }],
   });
+  assert.equal((await get(`/accounts/${ana.address}`)).body.sent, expected.amount, 'what Ana sent: the amount, without the fee');
 
   const blocks = (await get('/blocks?before=23&limit=2')).body;
   assert.deepEqual(blocks.map(block => block.height), [22, 21]);

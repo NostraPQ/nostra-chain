@@ -6,9 +6,11 @@ import { Chain } from './chain.js';
 import { Faucet } from './faucet.js';
 import { Miner } from './miner.js';
 import { NodeLog } from './nodes.js';
-import { Peers } from './peers.js';
+import { loadNodeKey } from './link.js';
+import { LINKS, Peers } from './peers.js';
 import { Queue } from './queue.js';
 import { openStore } from './store.js';
+import { Tries } from './tries.js';
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)));
 
@@ -17,32 +19,49 @@ const { version } = JSON.parse(readFileSync(new URL('./package.json', import.met
 export async function startNode({ network, folder, port, api, site, peers, mine, threads, faucet, reward, countNodes, log = () => {}, ...options }) {
   const store = stopOnError(openStore(folder));
   let chain;
+  let key;
   try {
     chain = new Chain({ network, store });
+    // This node's own key for protected links, kept beside the blocks. It is a secret of this computer.
+    if ((options.links ?? LINKS) !== 'off') key = options.key ?? loadNodeKey(join(folder, 'node-key.json'));
   } catch (error) {
     store.close();
     throw error;
   }
-  const queue = new Queue(chain);
+  const queue = new Queue(chain, { fill: options.fill }); // `fill`: bytes of a block this node's miner fills (queue.js)
+  // The alarm's two events, in the log. `check.js` reads the same from the API.
+  chain.onReorg = ({ depth, from }) => log(`The chain changed: ${depth} block${depth === 1 ? '' : 's'} from block ${from} on gave way to a branch with more work.`);
+  chain.onRefused = ({ depth, from, checkpoint }) => log(checkpoint
+    ? `Another node showed a branch that leaves the chain before a checkpoint, at block ${from}. This node doesn't follow it.`
+    : `Another node showed a branch with more work that would replace ${depth} of this node's blocks, from block ${from} on. This node doesn't follow it: the limit is ${network.maxReorg}. If most of the network is on that branch, this node is on the wrong side.`);
+  // Payments refused for their signatures are counted for the address they tried to spend from (tries.js).
+  const tries = new Tries({ file: join(folder, 'refused.json'), log });
+  queue.onBadSignature = (from, print) => tries.add(from, print);
   // Adds a payment to the queue and passes it on. Throws Refused if something is wrong with it.
   const submit = (bytes, from) => {
     const payment = queue.add(bytes);
     talk.sharePayment(payment, from);
+    for (const next of queue.takeFresh()) talk.sharePayment(next); // held payments that could follow it, in order
     return payment;
   };
-  const talk = new Peers({ chain, queue, submit, port, peers, log, onPeers: () => node.miner?.update(), about: { version, reward, mining: Boolean(mine) }, checkEvery: countNodes?.checkEvery, ...options });
+  const talk = new Peers({ chain, queue, submit, port, peers, log, onPeers: () => node.miner?.update(), about: { version, reward, mining: Boolean(mine) }, checkEvery: countNodes?.checkEvery, file: join(folder, 'peers.json'), ...options, key });
   // On a public network, mining waits while this node has no other node to talk to (rules.js `pauseAlone`).
   const paused = () => Boolean(network.pauseAlone) && talk.count === 0;
-  const node = { chain, queue, peers: talk, submit, paused, started: Date.now() };
+  const node = { chain, queue, peers: talk, submit, paused, tries, started: Date.now() };
   if (faucet) node.faucet = new Faucet({ chain, queue, submit, keys: faucet });
   chain.onChange = ({ returned }) => {
-    for (const payment of queue.refresh(returned)) talk.sharePayment(payment);
+    const shared = queue.refresh(returned);
+    for (const payment of shared) talk.sharePayment(payment);
     talk.announce();
+    // A node passes a payment on once. One that a node missed (it was busy, or turned it away before this block came)
+    // is offered again here: the first few waiting payments, which hold up everything behind them.
+    for (const payment of queue.firstInLines()) if (!shared.includes(payment)) talk.sharePayment(payment);
     node.miner?.update();
   };
   node.close = async () => {
     await node.closeApi?.();
     node.nodes?.close();
+    tries.close();
     await node.miner?.close();
     await talk.close();
     store.close();

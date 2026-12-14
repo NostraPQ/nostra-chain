@@ -1,10 +1,19 @@
-// Nodes talking to each other, without encryption. Other computers can only connect if the node is started with --public.
+// Nodes talking to each other. Other computers can only connect if the node is started with --public.
 //
 // A message is: type 1 | length 4 | content. A node first asks for headers, which are small but prove the
 // mining work. It only downloads blocks from a chain with more work than its own, so nobody can fill its
 // disk or memory cheaply. Anyone who breaks these rules is disconnected.
+//
+// Two nodes that both can first set up a protected link (link.js): encrypted, and each proves its node key. Every
+// message then travels inside a `sealed` one. With a node that can't, the messages go as they are, unless this node
+// was told to take protected links only.
+//
+// Nodes also tell each other where other nodes are (`getNodes`, `nodes`), so the network is not a star around its
+// seeds: a node that knows other nodes keeps finding the network when the seeds or their names are gone. A node only
+// passes on an address it has itself dialled and found a node of this blockchain at.
 import { randomBytes, randomInt } from 'node:crypto';
-import { connect, createServer } from 'node:net';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { connect, createServer, isIPv4 } from 'node:net';
 import { setImmediate as breathe } from 'node:timers/promises';
 import { decodeAddress, encodeAddress } from './address.js';
 import { blockId, decodeHeader, HEADER_SIZE } from './block.js';
@@ -12,23 +21,31 @@ import { concat, fromHex, fromNumber, toHex, toNumber } from './bytes.js';
 import { workOf } from './difficulty.js';
 import { MAX_PAYMENT_SIZE } from './payment.js';
 import { home } from './limits.js';
+import { ANSWER_SIZE, answerExchange, checkIdentity, IDENTITY_SIZE, MODES, nodeKey, OFFER_SIZE, proveIdentity, startExchange, TAG_SIZE } from './link.js';
 import { Refused } from './refused.js';
-import { MAX_BLOCK_SIZE } from './rules.js';
+import { MAX_BLOCK_SIZE, maxBlockSizeOf } from './rules.js';
 
 export const HOST = '127.0.0.1'; // this computer only
 
-// Another node is a port on this computer, or an address like node.example.org:4300
+// Another node is a port on this computer, or an address like node.example.org:4300. With "#" and a node key's 64
+// characters after it, this node only talks to it over a protected link, and only if it proves that key.
 export function readPeer(text) {
-  const [, host = HOST, port] = /^(?:([a-z0-9.-]+):)?(\d{1,5})$/i.exec(text) ?? [];
-  if (!port || Number(port) < 1 || Number(port) > 65535) throw new Error('--peer must be a port, or an address like node.example.org:4300.');
-  return { host, port: Number(port) };
+  const [, host = HOST, port, key] = /^(?:([a-z0-9.-]+):)?(\d{1,5})(?:#([0-9a-f]{64}))?$/i.exec(text) ?? [];
+  if (!port || Number(port) < 1 || Number(port) > 65535) throw new Error('--peer must be a port, or an address like node.example.org:4300. A node key can follow it: node.example.org:4300#<64 characters>.');
+  return { host, port: Number(port), ...(key && { key: key.toLowerCase() }) };
 }
-export const TYPES = { hello: 1, getHeaders: 2, headers: 3, getBlock: 4, block: 5, payment: 6, tip: 7, about: 8 };
+// 9 to 11 set up and carry a protected link. 12 only ever travels inside a `sealed` message.
+// 13 and 14 pass on where other nodes are.
+export const TYPES = { hello: 1, getHeaders: 2, headers: 3, getBlock: 4, block: 5, payment: 6, tip: 7, about: 8, linkOffer: 9, linkAnswer: 10, sealed: 11, identity: 12, getNodes: 13, nodes: 14 };
 
 const MAX_LOCATOR = 64;
 const MAX_HEADERS = 500; // in one message
-const MAX_PLANNED = 50_000; // blocks to download from one node in one go
-const MAX_UNSENT = 4_000_000; // bytes waiting for a slow node
+// Headers looked at from one node before giving up, while its branch still has less work than ours. Bodies are only
+// fetched once a branch's headers show more work than our chain, so a node can't be made to download and keep blocks
+// that never win (chain.js keeps at most MAX_SIDE_BYTES of them).
+export const MAX_PLANNED = 2_000;
+const FAR_KEPT = 24 * 60 * 60 * 1000; // how long a branch that splits too far back is remembered, for each home
+const MAX_UNSENT = 4_000_000; // bytes waiting for a slow node, at least. A network with bigger blocks allows one whole block and more (`maxUnsent`)
 const AHEAD = 16; // blocks asked for ahead of the one being checked while catching up, so a far-away node doesn't cost a round trip for each
 const BAN = 24 * 60 * 60 * 1000; // how long a node that broke a rule is shut out, in milliseconds
 const MAX_BANS = 10_000;
@@ -38,16 +55,25 @@ const PAYMENT_BURST = 200; // ... and at once, enough for a whole queue after he
 const MAX_STRIKES = 5; // payments with bad signatures before a node is banned
 const ALONE_AFTER = 2 * 60_000; // with no other node for this long, a node no longer counts as caught up
 const CATCH_UP = 10 * 60_000; // ... until it has caught up with the nodes it finds again, or this long after
+const MAX_SHARED = 32; // node addresses in one message
+const MAX_ADDRESS = 45; // characters of one address
+const MAX_KNOWN = 1000; // node addresses a node remembers
+const MAX_TAKEN = 256; // ... and how many it takes from one node in an hour
+const OUTBOUND = 8; // nodes a node tries to have dialled itself, when it looks for nodes
+const FRESH = 24 * 60 * 60_000; // an address is passed on if this node reached a node there within this long
+const KEPT = 14 * 24 * 60 * 60_000; // ... and kept over a restart for this long
 const SLACK = 3n; // blocks of work another node may be ahead before this node counts as behind: a new block is announced a moment before it arrives
 const LIMITS = {
   [TYPES.hello]: 72, // blockchain 32 | work 32 | mark 3 | level 1 | random number 4
   [TYPES.getHeaders]: MAX_LOCATOR * 32,
   [TYPES.headers]: MAX_HEADERS * HEADER_SIZE,
   [TYPES.getBlock]: 32,
-  [TYPES.block]: MAX_BLOCK_SIZE, // empty means "I don't have it"
+  [TYPES.block]: MAX_BLOCK_SIZE, // empty means "I don't have it". A network with bigger blocks sets its own (`this.limits`)
   [TYPES.payment]: MAX_PAYMENT_SIZE,
   [TYPES.tip]: 32, // how much work our chain has
   [TYPES.about]: 36, // version 3 | flags 1 | reward address 32
+  [TYPES.getNodes]: 0,
+  [TYPES.nodes]: MAX_SHARED * (1 + MAX_ADDRESS + 2), // each: length 1 | address | port 2. Length 0: the sender itself, at the address it is seen from
 };
 
 // Versions up to 0.3.3 ban a node that sends a message type they don't know, and they only take a hello of 72 bytes.
@@ -55,8 +81,14 @@ const LIMITS = {
 // itself, and older versions only compare it with their own. Newer versions say in it what they understand:
 // "NST", then a level, then 4 random bytes. Level 1 and up: the node takes `about`. A node only sends a message to
 // a node whose hello shows a level that has it, so an older node never gets a type it would ban for.
+// Level 2 and up: the node knows the messages for protected links and for passing on where nodes are. The level is
+// the low 6 bits of its byte. The top bit says "but I don't set up protected links" (a node with them turned off).
 const MARK = Buffer.from('NST');
-const LEVEL = 1;
+const LEVEL = 2;
+const LINK_LEVEL = 2;
+const LEVEL_BITS = 0x3f;
+const NO_LINKS = 0x80;
+export const LINKS = 'prefer'; // what a node does when nothing else is said: see `links` below
 const FLAGS = { open: 1, mining: 2 };
 
 // What a node says about itself after hello: its version, whether other nodes can connect to it, whether it mines,
@@ -78,14 +110,40 @@ export function decodeAbout(body) {
 }
 
 const cheat = reason => new Refused(reason, { cheat: true });
+// Where a node connects from: one IPv4 address, or one IPv6 /56 (limits.js).
+const homeOf = peer => peer.from ?? home(plain(peer.socket.remoteAddress ?? ''));
+// Not breaking a rule: this node doesn't talk to it, but doesn't ban it either.
+function turnAway(peer, reason) {
+  peer.harmless = true;
+  return cheat(reason);
+}
 const size = (body, wanted) => {
   if (body.length !== wanted) throw cheat('A message had the wrong size.');
 };
 
+// Where nodes are, for `nodes`. Only IPv4 addresses are passed on: that is what a public node listens on.
+export const encodeNodes = nodes => concat(...nodes.map(({ host = '', port }) => concat([host.length], Buffer.from(host, 'latin1'), fromNumber(port, 2))));
+export function decodeNodes(body) {
+  const nodes = [];
+  for (let at = 0; at < body.length;) {
+    const length = body[at];
+    if (length > MAX_ADDRESS || at + 3 + length > body.length || nodes.length >= MAX_SHARED) throw cheat('A message had the wrong size.');
+    const host = body.toString('latin1', at + 1, at + 1 + length);
+    const port = body.readUInt16BE(at + 1 + length);
+    if (!port || (length && !/^[0-9a-f.:]+$/i.test(host))) throw cheat('It sent a node address that is not one.');
+    nodes.push({ host, port });
+    at += 3 + length;
+  }
+  return nodes;
+}
+// An address that only means something on one computer or one local network. It is only taken from, and only
+// passed on to, a node that is itself on such an address.
+export const isLocal = host => /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(host) || !isIPv4(host);
+
 export const encodeMessage = (type, body = new Uint8Array(0)) => concat([type], fromNumber(body.length, 4), body);
 
 // Reads messages one at a time. Memory is only set aside after the length is checked.
-async function* readMessages(socket) {
+async function* readMessages(socket, limits = LIMITS) {
   const head = Buffer.alloc(5);
   let filled = 0;
   let body = null;
@@ -97,7 +155,7 @@ async function* readMessages(socket) {
         filled += count;
         if (filled < head.length) continue;
         const length = head.readUInt32BE(1);
-        if (!(length <= LIMITS[head[0]])) throw cheat('A message was too big or had an unknown type.');
+        if (!(length <= limits[head[0]])) throw cheat('A message was too big or had an unknown type.');
         body = Buffer.alloc(length);
         filled = 0;
       }
@@ -120,9 +178,18 @@ const plain = address => (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address) ? address
 // - When every place is taken, a newcomer pushes out the node that has gone longest without sending anything useful
 //   (a new header, block or payment), if that is longer than `grace`. A tip announcement alone doesn't count.
 // - When more than half the places are taken, nodes that sent nothing useful for `idle` are dropped.
+//
+// `links`: 'prefer' sets up a protected link with every node that can, and talks plainly with the rest. 'require'
+// talks over protected links only. 'off' never sets one up. `key`: this node's key (link.js), made new if not given.
+//
+// `find`: look for more nodes than the ones given in `peers`, and tell nodes that ask where nodes are. Then the node
+// keeps up to `outbound` nodes it dialled itself, and remembers where it found nodes in `file` for its next start.
 export class Peers {
-  constructor({ chain, queue, submit, port, peers = [], log = () => {}, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, maxPerHome = open ? 3 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false }) {
-    Object.assign(this, { chain, queue, submit, port, log, retry, keepalive, patience, batch, maxInbound, open, maxPerHome, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal });
+  constructor({ chain, queue, submit, port, peers = [], log = () => {}, planned = MAX_PLANNED, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, maxPerHome = open ? 8 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false, links = LINKS, key, find = false, outbound = OUTBOUND, findEvery = 5000, askEvery = 10 * 60_000, shareEvery = 60_000, retryKnown = 10 * 60_000, file }) {
+    Object.assign(this, { chain, queue, submit, port, log, planned, retry, keepalive, patience, batch, maxInbound, open, maxPerHome, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal, links, find, outbound, findEvery, askEvery, shareEvery, retryKnown, file });
+    if (!MODES.includes(links)) throw new Error(`Protected links can be ${MODES.join(', ')}.`);
+    if (links === 'off' && [...peers].some(to => readPeer(String(to)).key)) throw new Error('A node key after --peer needs protected links, and they are turned off.');
+    this.key = links === 'off' ? null : key ?? nodeKey();
     // A node that just started doesn't know what happened while it was off, or whether it was mining alone before:
     // it counts as caught up only once it has caught up with the nodes it finds.
     this.chain.alone = true;
@@ -131,16 +198,29 @@ export class Peers {
     this.reserve = new Set(reserve.map(address => home(plain(address))));
     // home -> when the ban ends. Nodes on this computer aren't banned unless asked, so tests and local setups recover.
     this.bans = new Map();
-    this.strikes = new Map(); // home -> payments with bad signatures it sent
-    this.self = Buffer.concat([MARK, Buffer.from([LEVEL]), randomBytes(4)]);
+    this.strikes = new Map(); // home -> payments with bad signatures it sent, and far branches it showed again
+    this.far = new Map(); // "home first-block-id" -> until when: branches a node showed that split too far back
+    this.self = Buffer.concat([MARK, Buffer.from([LEVEL | (links === 'off' ? NO_LINKS : 0)]), randomBytes(4)]);
     this.about = encodeAbout({ ...about, open });
     this.connections = new Set();
     this.relayed = { in: 0, out: 0 }; // blocks downloaded from peers, and blocks sent to peers that asked, since the start
     this.dials = new Set(peers);
+    // `inner`: what may travel inside a protected link. `limits`: what may arrive on the wire.
+    this.inner = { ...LIMITS, [TYPES.block]: maxBlockSizeOf(chain.network), [TYPES.identity]: IDENTITY_SIZE };
+    this.limits = { ...LIMITS, [TYPES.block]: maxBlockSizeOf(chain.network) };
+    if (links !== 'off') Object.assign(this.limits, { [TYPES.linkOffer]: OFFER_SIZE, [TYPES.linkAnswer]: ANSWER_SIZE, [TYPES.sealed]: 1 + Math.max(...Object.values(this.inner)) + TAG_SIZE });
     this.redials = new Set();
+    // One whole block must fit in what waits for a slow node, with room for what is sent to it meanwhile.
+    this.maxUnsent = Math.max(MAX_UNSENT, maxBlockSizeOf(chain.network) + 2_000_000);
+    // Where nodes are: "address:port" -> { good: when this node last reached a node there (0: never), tried, fails }.
+    this.book = new Map();
+    this.own = new Set(); // addresses that turned out to be this node itself
+    if (find) this.load();
   }
 
   get count() { return [...this.connections].filter(peer => peer.ready).length; }
+  // How many of them are on a protected link.
+  get protected() { return [...this.connections].filter(peer => peer.ready && peer.link).length; }
   // The most work we have reason to believe another node's chain has: what a node we chose says (one we connected
   // to, or one with a reserved place), or what any node has proved by sending headers with that work. A stranger's
   // word alone doesn't count, so nobody can make this node look behind. Not a rule: only for `behind` and the status.
@@ -185,13 +265,15 @@ export class Peers {
       setInterval(() => this.watchAlone(), Math.min(1000, this.aloneAfter / 4)),
     ];
     if (this.checkEvery) this.timers.push(setInterval(() => this.spotCheck(), Math.min(1000, this.checkEvery / 10)));
+    if (this.find) this.timers.push(setInterval(() => this.findMore(), this.findEvery), setInterval(() => this.askAround(), this.askEvery), setInterval(() => this.save(), 10 * 60_000));
   }
 
-  dial(to) {
+  // `once`: an address from the book. It is tried one time, and not dialled again when the connection ends.
+  dial(to, { once = false } = {}) {
     const { host, port } = readPeer(String(to));
     const socket = connect(port, host);
     socket.on('close', () => {
-      if (this.closed || !this.dials.has(to)) return;
+      if (this.closed || once || !this.dials.has(to)) return;
       const until = this.bans.get(home(socket.remoteAddress ?? '')) ?? 0;
       const timer = setTimeout(() => {
         this.redials.delete(timer);
@@ -199,7 +281,7 @@ export class Peers {
       }, Math.max(this.retry, until - Date.now()));
       this.redials.add(timer);
     });
-    this.talk(socket, to);
+    this.talk(socket, to, undefined, false, once);
   }
 
   // The incoming node to push out for a newcomer: never a reserved one, and only one that sent nothing useful for
@@ -210,9 +292,10 @@ export class Peers {
     return candidates.reduce((worst, peer) => (!worst || peer.useful < worst.useful ? peer : worst), null);
   }
 
-  async talk(socket, dialled, from, reserved = false) {
+  async talk(socket, dialled, from, reserved = false, once = false) {
     const now = Date.now();
-    const peer = { socket, dialled, from, reserved, ready: false, work: 0n, sync: null, asked: 0, heard: now, useful: now, tokens: PAYMENT_BURST, filled: now };
+    const peer = { socket, dialled, from, reserved, once, ready: false, work: 0n, sync: null, asked: 0, heard: now, useful: now, tokens: PAYMENT_BURST, filled: now };
+    if (dialled !== undefined) peer.pin = readPeer(String(dialled)).key;
     this.connections.add(peer);
     socket.on('error', () => {}); // a lost connection is normal. 'close' always follows.
     socket.setNoDelay?.(true); // messages are small and each one is awaited: holding one back to fill a packet costs a round trip
@@ -220,11 +303,13 @@ export class Peers {
       this.connections.delete(peer);
       if (peer.ready) this.onPeers();
     });
-    this.send(peer, TYPES.hello, concat(fromHex(this.chain.best[0].id), fromNumber(this.chain.tip.work, 32), this.self));
+    peer.said = concat(fromHex(this.chain.best[0].id), fromNumber(this.chain.tip.work, 32), this.self);
+    this.send(peer, TYPES.hello, peer.said);
     try {
-      for await (const { type, body } of readMessages(socket)) {
+      for await (const { type, body } of readMessages(socket, this.limits)) {
         peer.heard = Date.now();
         await this.handle(peer, type, body);
+        if (peer.spare) break; // this node hung up on purpose: what the other side sent meanwhile is not read
         await drained(socket); // a node that doesn't read its answers gets no more of them
       }
     } catch (error) {
@@ -236,6 +321,7 @@ export class Peers {
       else if (!error.code) this.log(`Disconnected a node after an unexpected error: ${error.stack}`);
     }
     socket.destroy();
+    if (once && !peer.reached) this.missed(String(dialled));
   }
 
   banned(from) {
@@ -253,8 +339,8 @@ export class Peers {
 
   send(peer, type, body) {
     if (peer.socket.destroyed) return;
-    if (peer.socket.writableLength > MAX_UNSENT) peer.socket.destroy();
-    else peer.socket.write(encodeMessage(type, body));
+    if (peer.socket.writableLength > this.maxUnsent) peer.socket.destroy();
+    else peer.socket.write(peer.link ? encodeMessage(TYPES.sealed, peer.link.seal(type, body)) : encodeMessage(type, body));
   }
 
   broadcast(type, body, except) {
@@ -314,19 +400,62 @@ export class Peers {
   }
 
   // A node that keeps sending payments with bad signatures is banned, even when it could be an honest mistake.
-  strike(peer) {
-    const from = peer.from ?? home(plain(peer.socket.remoteAddress ?? ''));
+  strike(peer, reason = 'It kept sending payments with bad signatures.') {
+    const from = homeOf(peer);
     const count = (this.strikes.get(from) ?? 0) + 1;
     if (this.strikes.size >= MAX_BANS) this.strikes.delete(this.strikes.keys().next().value);
     this.strikes.set(from, count);
     if (count >= MAX_STRIKES) {
       this.strikes.delete(from);
-      throw cheat('It kept sending payments with bad signatures.');
+      throw cheat(reason);
     }
   }
 
+  now() { return Date.now(); }
+
+  // Its branch splits from our chain further back than this node rewrites (or before a checkpoint). We keep ours and
+  // stop asking it until it reconnects. Showing the same branch again within a day is a strike: the first time may be
+  // an honest node on the other side of a split, but checking its headers again and again would only cost us.
+  // `checked`: the branch's headers as far as they were checked. With more work than ours, the branch is noted for the
+  // alarm (GET /api/reorgs) once one of its headers shows real proof of work, so made-up headers can't raise it.
+  refuseFar(peer, first, checked) {
+    peer.sync = null;
+    peer.far = true;
+    // `more`: the work the other node says it has (its hello). Only one header of it is checked here, so a node with one
+    // real header can claim more than it has. That costs it real proof of work per alarm, and repeats are struck.
+    const more = peer.work > this.chain.tip.work;
+    let entry = null;
+    if (checked && more) {
+      try {
+        entry = checked();
+      } catch (error) {
+        // A header without its proof of work breaks a rule: dropped and banned, as anywhere, and no alarm is said.
+        if (error.cheat) throw error;
+      } // a clock or a checkpoint: refused all the same, and noted nowhere
+    }
+    if (more) this.log(`A node is on a branch that splits more than ${this.chain.network.maxReorg} blocks back. Keeping ours: if the network split, an operator must choose.`);
+    else this.log(`A node showed a branch with less work than ours that splits more than ${this.chain.network.maxReorg} blocks back. Ignored.`);
+    if (entry) this.chain.noteRefused(entry, peer.work);
+    if (!first) return undefined;
+    const key = `${homeOf(peer)} ${first}`;
+    const now = this.now();
+    const until = this.far.get(key);
+    this.far.delete(key);
+    if (this.far.size >= MAX_BANS) this.far.delete(this.far.keys().next().value);
+    this.far.set(key, now + FAR_KEPT);
+    if (until > now) this.strike(peer, 'It kept showing a branch that splits too far back.');
+    return undefined;
+  }
+
   async handle(peer, type, body) {
-    if (!peer.ready) {
+    if (peer.link) {
+      // Once the link is protected, nothing travels outside it.
+      if (type !== TYPES.sealed) throw cheat('It sent an unprotected message on a protected link.');
+      ({ type, body } = peer.link.open(body));
+      if (!(body.length <= this.inner[type])) throw cheat('A message was too big or had an unknown type.');
+      if (!peer.ready) return this.takeIdentity(peer, type, body);
+    } else if (!peer.ready) {
+      if (peer.linking) return this.takeLink(peer, type, body);
       if (type !== TYPES.hello) throw cheat("It didn't say hello first.");
       return this.hello(peer, body);
     }
@@ -348,6 +477,10 @@ export class Peers {
         size(body, 36);
         peer.about ??= decodeAbout(body); // what it said first stays for this connection
         return undefined;
+      case TYPES.getNodes:
+        size(body, 0);
+        return this.shareNodes(peer);
+      case TYPES.nodes: return this.takeNodes(peer, body);
       case TYPES.payment:
         if (!this.takeToken(peer)) return undefined;
         try {
@@ -359,7 +492,7 @@ export class Peers {
           // the rest can happen to honest nodes
         }
         return undefined;
-      default: throw cheat('It said hello twice.');
+      default: throw cheat(type === TYPES.hello ? 'It said hello twice.' : 'It sent a message that has no place here.');
     }
   }
 
@@ -369,16 +502,242 @@ export class Peers {
     if (toHex(body.subarray(0, 32)) !== this.chain.best[0].id) throw cheat("It's on another blockchain.");
     if (this.self.equals(body.subarray(64))) {
       this.dials.delete(peer.dialled);
+      if (peer.once) this.forget(String(peer.dialled), true);
       throw cheat("It's this node itself.");
     }
     peer.harmless = false;
+    peer.work = toNumber(body.subarray(32, 64));
+    const marked = MARK.equals(body.subarray(64, 67));
+    peer.level = marked ? body[67] & LEVEL_BITS : 0; // 0: a version that only knows types 1 to 7
+    peer.tail = Buffer.from(body.subarray(64)); // the same for every connection to one running node
+    if (peer.once) {
+      // An address from the book turned out to be a node this node already talks to. Now it knows that node's
+      // address for sure, and one connection to it is enough.
+      const twin = [...this.connections].find(other => other !== peer && other.tail?.equals(peer.tail));
+      if (twin) {
+        this.reach(peer);
+        twin.at ??= peer.at;
+        peer.spare = true;
+        peer.socket.destroy();
+        return undefined;
+      }
+    } else if (peer.dialled !== undefined) {
+      // A node this node was told to dial (a seed, or --peer) may already be connected through an address from the
+      // book, dialled while this one waited to dial again (after the other node restarted, say). One connection is
+      // enough, and this one is kept: it is the one dialled again if it drops. Otherwise every node would take two of
+      // a seed's places for its address.
+      const spare = [...this.connections].find(other => other !== peer && other.once && other.tail?.equals(peer.tail));
+      if (spare) {
+        spare.spare = true;
+        spare.socket.destroy();
+      }
+    }
+    if (this.links !== 'off' && peer.level >= LINK_LEVEL && !(body[67] & NO_LINKS)) return this.startLink(peer, body);
+    if (peer.pin) throw turnAway(peer, "It can't set up a protected link, and this node was given its node key to check.");
+    if (this.links === 'require') throw turnAway(peer, "It can't set up a protected link, and this node only takes those.");
+    return this.welcome(peer);
+  }
+
+  // The other node is who this node will talk to from here on: plainly, or over a protected link that is up.
+  welcome(peer) {
     peer.ready = true;
     this.onPeers();
-    peer.work = toNumber(body.subarray(32, 64));
-    peer.level = MARK.equals(body.subarray(64, 67)) ? body[67] : 0; // 0: a version that only knows types 1 to 7
     if (peer.level >= 1) this.send(peer, TYPES.about, this.about);
     for (const payment of this.queue.pick()) this.send(peer, TYPES.payment, payment.bytes);
+    if (peer.dialled !== undefined) this.reach(peer);
+    if (this.find && peer.level >= LEVEL) {
+      // A node others can connect to says so to the nodes it dials: "I listen on this port".
+      if (this.open && peer.dialled !== undefined) this.send(peer, TYPES.nodes, encodeNodes([{ port: this.port }]));
+      this.askNodes(peer);
+    }
     this.sync(peer);
+  }
+
+  // --- Where other nodes are ------------------------------------------------------------------------
+  //
+  // The book holds addresses. One is "good" once this node dialled it and found a node of this blockchain there:
+  // only those are passed on, so nobody can spread addresses that lead nowhere, or to someone who never asked.
+  // Addresses heard from others wait in the book until this node has tried them itself.
+
+  // This node dialled `peer` and it is a node of this blockchain: its address is good.
+  reach(peer) {
+    const host = plain(peer.socket.remoteAddress ?? ''); // the address itself, also when a name was dialled
+    peer.reached = true;
+    if (!isIPv4(host)) return;
+    peer.at = `${host}:${readPeer(String(peer.dialled)).port}`;
+    this.know(peer.at, Date.now());
+  }
+
+  know(key, good = 0) {
+    if (this.own.has(key)) return;
+    let entry = this.book.get(key);
+    if (!entry) {
+      if (this.book.size >= MAX_KNOWN && !this.makeRoom(good)) return;
+      entry = { good: 0, tried: 0, fails: 0 };
+      this.book.set(key, entry);
+    }
+    if (good) Object.assign(entry, { good, fails: 0 });
+  }
+
+  // A full book gives up an address that never worked. For one that works, it gives up the one that worked longest ago.
+  makeRoom(good) {
+    let oldest = null;
+    for (const [key, entry] of this.book) {
+      if (!entry.good) return this.book.delete(key);
+      if (!oldest || entry.good < this.book.get(oldest).good) oldest = key;
+    }
+    return Boolean(good) && this.book.delete(oldest);
+  }
+
+  forget(key, own = false) {
+    this.book.delete(key);
+    if (own) this.own.add(key);
+  }
+
+  // A dial to an address from the book found no node. After three tries, one that never worked is dropped.
+  missed(key) {
+    const entry = this.book.get(key);
+    if (!entry) return;
+    entry.fails++;
+    if (!entry.good && entry.fails >= 3) this.book.delete(key);
+  }
+
+  askNodes(peer) { this.send(peer, TYPES.getNodes); }
+  // While this node has fewer nodes than it wants, it asks the ones it has for more, every so often.
+  askAround() {
+    if ([...this.connections].filter(peer => peer.dialled !== undefined).length >= this.outbound) return;
+    for (const peer of this.connections) if (peer.ready && peer.level >= LEVEL) this.askNodes(peer);
+  }
+
+  // Answers `getNodes`: up to 32 addresses this node reached lately, picked at random. Not more than once a minute.
+  shareNodes(peer) {
+    const now = Date.now();
+    if (!this.find || now - (peer.shared ?? -Infinity) < this.shareEvery) return;
+    peer.shared = now;
+    const toLocal = isLocal(plain(peer.socket.remoteAddress ?? ''));
+    const keys = new Set();
+    for (const other of this.connections) if (other.ready && other.at) keys.add(other.at); // reached, and still here
+    for (const [key, entry] of this.book) if (entry.good && now - entry.good < FRESH) keys.add(key);
+    keys.delete(peer.at);
+    keys.delete(peer.claims);
+    const nodes = [...keys].map(key => readPeer(key)).filter(({ host }) => toLocal || !isLocal(host));
+    for (let at = nodes.length - 1; at > 0; at--) {
+      const other = randomInt(at + 1);
+      [nodes[at], nodes[other]] = [nodes[other], nodes[at]];
+    }
+    this.send(peer, TYPES.nodes, encodeNodes(nodes.slice(0, MAX_SHARED)));
+  }
+
+  // Takes addresses from another node into the book, to try later. Nothing here is believed yet.
+  takeNodes(peer, body) {
+    const nodes = decodeNodes(body);
+    if (!this.find) return;
+    const now = Date.now();
+    if (now - (peer.takenSince ?? 0) > 60 * 60_000) Object.assign(peer, { takenSince: now, taken: 0 });
+    const from = plain(peer.socket.remoteAddress ?? '');
+    for (const { host, port } of nodes) {
+      if (peer.taken >= MAX_TAKEN) return;
+      if (!host) {
+        // The sender's own: the address this node sees it from, and the port it says it listens on.
+        if (!isIPv4(from) || (from.startsWith('127.') && port === this.port)) continue;
+        peer.claims = `${from}:${port}`;
+        if (peer.claims !== peer.at) this.know(peer.claims);
+      } else if (isIPv4(host) && (!isLocal(host) || isLocal(from)) && !(host.startsWith('127.') && port === this.port)) this.know(`${host}:${port}`);
+      else continue;
+      peer.taken++;
+    }
+  }
+
+  // Every few seconds, while this node has dialled fewer nodes than it wants: one address from the book is tried.
+  // Half the time one that worked before, half the time one that was only heard of. One that failed waits longer
+  // each time. So a list of made-up addresses costs this node one connection every few seconds at most.
+  findMore() {
+    if (this.closed || [...this.connections].filter(peer => peer.dialled !== undefined).length >= this.outbound) return;
+    const now = Date.now();
+    const taken = new Set();
+    for (const peer of this.connections) {
+      if (peer.at) taken.add(peer.at);
+      if (peer.once) taken.add(String(peer.dialled));
+      // A node dialled by name is known by its address only once it has said hello. Its open connection counts already.
+      const host = plain(peer.socket.remoteAddress ?? '');
+      if (peer.dialled !== undefined && isIPv4(host)) taken.add(`${host}:${readPeer(String(peer.dialled)).port}`);
+    }
+    const waits = entry => (entry.tried ? Math.min(6 * 60 * 60_000, this.retryKnown * 2 ** Math.min(entry.fails, 10)) : 0);
+    const free = [...this.book].filter(([key, entry]) => !taken.has(key) && now - entry.tried >= waits(entry) && !this.banned(home(readPeer(key).host)));
+    const worked = free.filter(([, entry]) => entry.good);
+    const heard = free.filter(([, entry]) => !entry.good);
+    // A node that claimed an address and is connected right now is checked first: its address is the most useful.
+    const claimed = heard.filter(([key]) => [...this.connections].some(peer => peer.claims === key));
+    const pool = claimed.length ? claimed : heard.length && (!worked.length || randomInt(2)) ? heard : worked;
+    if (!pool.length) return;
+    const [key, entry] = pool[randomInt(pool.length)];
+    entry.tried = now;
+    this.dial(key, { once: true });
+  }
+
+  // The book over a restart: the addresses that worked, the newest 200. So a node that ran before finds the network
+  // again without its seeds, and without their names.
+  load() {
+    if (!this.file) return;
+    try {
+      const now = Date.now();
+      for (const { at, good } of JSON.parse(readFileSync(this.file, 'utf8')).nodes) {
+        const { host, port } = readPeer(String(at));
+        if (isIPv4(host) && Number.isSafeInteger(good) && good <= now && now - good < KEPT) this.book.set(`${host}:${port}`, { good, tried: 0, fails: 0 });
+        if (this.book.size >= MAX_KNOWN) break;
+      }
+    } catch {} // no file yet, or one that can't be read: the node starts from its seeds
+  }
+
+  save() {
+    if (!this.file || !this.find) return;
+    const nodes = [...this.book].filter(([, entry]) => entry.good).sort((a, b) => b[1].good - a[1].good).slice(0, 200).map(([at, { good }]) => ({ at, good }));
+    try {
+      writeFileSync(`${this.file}.part`, `${JSON.stringify({ version: 1, nodes })}\n`);
+      renameSync(`${this.file}.part`, this.file);
+    } catch (error) {
+      this.log(`Couldn't save where the other nodes are: ${error.message}`);
+    }
+  }
+
+  // --- Setting up a protected link (link.js, docs/protocol.md) -------------------------------------
+  //
+  // After the two hellos:   the node that dialled -> linkOffer        (its two public keys, in the clear)
+  //                         the node it dialled   -> linkAnswer       (its answer to both, in the clear)
+  //                         the node that dialled -> sealed identity  (its node key, and a signature over this link)
+  //                         the node it dialled   -> sealed identity
+  // Only then does either side treat the other as a node: `ready` stays false until its identity is checked.
+
+  startLink(peer, theirHello) {
+    const dialler = peer.dialled !== undefined;
+    peer.linking = { hellos: dialler ? { helloDialler: peer.said, helloListener: theirHello } : { helloDialler: theirHello, helloListener: peer.said } };
+    if (!dialler) return;
+    peer.linking.exchange = startExchange();
+    this.send(peer, TYPES.linkOffer, peer.linking.exchange.offer);
+  }
+
+  takeLink(peer, type, body) {
+    const { exchange, hellos } = peer.linking;
+    if (type !== (exchange ? TYPES.linkAnswer : TYPES.linkOffer)) throw cheat("It didn't go on with the protected link it offered.");
+    peer.linking = null;
+    if (exchange) {
+      peer.link = exchange.finish(body, hellos);
+      this.send(peer, TYPES.identity, proveIdentity(this.key, peer.link)); // the first sealed message
+      return;
+    }
+    const { answer, link } = answerExchange(body, hellos);
+    this.send(peer, TYPES.linkAnswer, answer); // still in the clear: the other node needs it to get the keys
+    peer.link = link;
+  }
+
+  // The node that dialled proves itself first, so nobody gets this node's signature without giving theirs.
+  takeIdentity(peer, type, body) {
+    if (type !== TYPES.identity) throw cheat("It didn't prove its node key first.");
+    const id = checkIdentity(body, peer.link);
+    if (peer.pin && peer.pin !== id) throw turnAway(peer, "It proved another node key than the one this node was given for it. This node doesn't talk to it.");
+    peer.node = id;
+    if (peer.dialled === undefined) this.send(peer, TYPES.identity, proveIdentity(this.key, peer.link));
+    this.welcome(peer);
   }
 
   // --- Catching up -----------------------------------------------------------------------------
@@ -418,6 +777,7 @@ export class Peers {
     if (body.length % HEADER_SIZE) throw cheat('A message had the wrong size.');
     peer.asked = 0;
     const before = sync.last?.work ?? -1n;
+    let first = true;
     for (let at = 0; at < body.length; at += HEADER_SIZE) {
       const block = decodeHeader(body.subarray(at, at + HEADER_SIZE));
       const known = this.chain.entries.get(block.id);
@@ -427,6 +787,12 @@ export class Peers {
       }
       const parent = sync.last?.id === block.previous ? sync.last : this.chain.entries.get(block.previous);
       if (!parent) throw cheat("Its headers don't connect.");
+      if (first) {
+        first = false;
+        // Where the branch leaves our chain is known before any work is checked, so a branch that splits too far
+        // back costs nothing to refuse.
+        if (this.chain.tooDeep(parent)) return this.refuseFar(peer, block.id, () => this.chain.checkHeader(block, parent));
+      }
       try {
         sync.last = this.chain.checkHeader(block, parent);
       } catch (error) {
@@ -438,16 +804,13 @@ export class Peers {
       peer.useful = Date.now();
       await breathe(); // checking work takes time, so let the rest of the node run in between
     }
-    if (sync.last && this.chain.tooDeep(sync.last)) {
-      // Its chain splits from ours too far back. We keep ours, and stop asking this node until it reconnects.
-      peer.sync = null;
-      peer.far = true;
-      this.log(`A node is on a branch that splits more than ${this.chain.network.maxReorg} blocks back. Keeping ours: if the network split, an operator must choose.`);
+    if (sync.last && this.chain.tooDeep(sync.last)) return this.refuseFar(peer, undefined, () => sync.last); // its chain splits from ours too far back
+    // Bodies only for a branch whose headers already have more work than our chain: one that would win.
+    if (sync.last && sync.last.work > this.chain.tip.work) return this.nextBlock(peer);
+    if (this.chain.tip.work >= peer.work || sync.ids.length >= this.planned) {
+      peer.sync = null; // someone else was faster, or its branch still has less work after `planned` headers
       return undefined;
     }
-    const ahead = sync.last && sync.last.work > this.chain.tip.work;
-    if (ahead || sync.ids.length >= MAX_PLANNED) return this.nextBlock(peer);
-    if (this.chain.tip.work >= peer.work) return this.nextBlock(peer); // someone else was faster
     if (!sync.last || sync.last.work <= before) throw cheat("It doesn't have the work it claims.");
     return this.ask(peer, TYPES.getHeaders, fromHex(sync.last.id));
   }
@@ -539,6 +902,7 @@ export class Peers {
   get unnamed() { return [...this.connections].filter(peer => peer.ready && !peer.about?.reward).length; }
 
   async close() {
+    if (!this.closed) this.save();
     this.closed = true;
     this.timers?.forEach(clearInterval);
     this.redials.forEach(clearTimeout);

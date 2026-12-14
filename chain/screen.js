@@ -238,6 +238,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     const account = state.account;
     const unlock = m?.nextUnlock;
     const known = m && !m.old;
+    const syncing = s.synced === false && s.peers > 0 && !s.miningPaused; // syncing from peers, so blocks mined on the old tip are soon dropped: no count yet
     const pairs = !m ? nodePairs(s) : [
       ['Hashrate', known ? `${bold(rate(m.hashrate))} ${dim(`avg ${rate(m.average)}`)}` : dim(m ? 'after a node restart' : 'not mining')],
       ['Height', bold(thousands(s.height))],
@@ -245,10 +246,10 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
       ['Difficulty', big(s.difficulty)],
       ['Peers', s.peers ? String(s.peers) : amber('0')],
       ['Status', status],
-      ['This node', known ? `${bold(lilac(`★ ${thousands(m.thisNode ?? 0)}`))} found` : m ? `${bold(String(account?.mined?.count ?? 0))} blocks` : dim('-')],
+      ['This node', known && syncing ? dim('counts once synced') : known ? `${bold(lilac(`★ ${thousands(m.thisNode ?? 0)}`))} found` : m ? `${bold(String(account?.mined?.count ?? 0))} blocks` : dim('-')],
       ['Same address', known ? `${thousands(Math.max(0, m.blocks - (m.thisNode ?? 0)))} ${dim('by other nodes')}` : dim('-')],
       ['Next block', known ? nextBlock(m) : dim('-')],
-      ['Earned', known ? `${coins(m.earned)} N` : account ? dim(`balance ${coins(account.balance)}`) : dim('-')],
+      ['Earned', known && syncing ? dim('counts once synced') : known ? `${coins(m.earned)} N` : account ? dim(`balance ${coins(account.balance)}`) : dim('-')],
       ['Spendable', known ? `${bold(coins(m.spendable))} N` : account ? `${coins(account.spendable)} N` : dim('-')],
       ['Next unlock', unlock ? `+${coins(unlock.amount)} at #${thousands(unlock.at)} ${dim(`(in ${unlock.in})`)}` : dim(known ? 'nothing waiting' : '-')],
       ['Network', rate(state.stats?.power ?? 0)],

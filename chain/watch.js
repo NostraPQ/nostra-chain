@@ -8,6 +8,7 @@
 // A node started with --mine in a real terminal shows this screen by itself; watch.js is for a second window or a
 // node running as a service.
 import { parseArgs } from 'node:util';
+import { DEFAULT_NETWORK, NETWORKS } from './rules.js';
 import { startScreen } from './screen.js';
 
 const HELP = `nostra watch: the live screen of a Nostra node that is already running.
@@ -23,7 +24,7 @@ try {
   parsed = parseArgs({
   options: {
     help: { type: 'boolean', short: 'h', default: false },
-    api: { type: 'string', default: '127.0.0.1:4310' },
+    api: { type: 'string', default: `127.0.0.1:${NETWORKS[DEFAULT_NETWORK].api}` }, // the default network's node
     address: { type: 'string' },
     plain: { type: 'boolean', default: false },
     frame: { type: 'string' },

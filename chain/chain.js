@@ -1,9 +1,9 @@
 // The blockchain: checks blocks, keeps every account's balance, and follows the chain with the most work.
 import { decodeBlock, genesisId, powHash } from './block.js';
-import { nextTarget, workOf } from './difficulty.js';
+import { earliestTime, nextTarget, workOf } from './difficulty.js';
 import { carried, checkSignatures, sameKeys } from './payment.js';
 import { Refused } from './refused.js';
-import { MAX_AHEAD, MEDIAN_BLOCKS, REWARD_WAIT, rewardAt } from './rules.js';
+import { MAX_AHEAD, REWARD_WAIT, rewardAt } from './rules.js';
 
 const EMPTY = Object.freeze({ balance: 0n, nonce: 0n, keys: Object.freeze([]) });
 
@@ -35,17 +35,33 @@ export function keyRules(payment, account, refuse) {
 // A copy, so keeping the keys doesn't keep a whole block in memory.
 const copy = keys => ({ lattice: Uint8Array.from(keys.lattice), hash: Uint8Array.from(keys.hash) });
 const MAX_RETURNED = 1000; // payments handed back when the chain changes
+const MAX_NOTED = 50; // chain changes and refused branches kept for the alarm (api.js `GET reorgs`)
+// Blocks on a branch that hasn't won wait in memory. At most this many bytes of them: past it the oldest go, with
+// every block built on them. A node that has caught up never needs more than a few (it never rewrites more than
+// `maxReorg` blocks), and bodies are only fetched for a branch whose headers already show more work (peers.js), so the
+// limit only stops a node being filled with blocks that never win.
+export const MAX_SIDE_BYTES = 64_000_000;
 
 export class Chain {
-  constructor({ network, store, now = () => Math.floor(Date.now() / 1000), onChange = () => {} }) {
-    Object.assign(this, { network, store, now, onChange: () => {} });
+  constructor({ network, store, now = () => Math.floor(Date.now() / 1000), onChange = () => {}, maxSide = MAX_SIDE_BYTES }) {
+    Object.assign(this, { network, store, now, maxSide, onChange: () => {} });
     const genesis = { id: genesisId(network), height: 0, time: network.startTime, work: 0n };
     this.entries = new Map([[genesis.id, genesis]]); // every block we have, on any branch
     this.best = [genesis]; // the winning chain, by height
     this.accounts = new Map(); // address -> { balance, nonce, keys }, without rewards that can't be spent yet
     this.payments = new Map(); // id -> payment in the winning chain
     this.history = new Map(); // address -> its payments, oldest first
+    this.sent = new Map(); // address -> the amounts of every payment it sent that is in a block, added up. No fees
     this.broken = new Set(); // blocks that had real work but broke a rule
+    this.side = new Map(); // id -> entry, for blocks kept in memory because their branch hasn't won, oldest first
+    this.sideBytes = 0;
+    // For the alarm, since this node started. `reorgs`: the times it left blocks of its own for a branch with more
+    // work. `refused`: branches with more work it did not follow, because they would rewrite more blocks than the
+    // network allows or a checkpoint block. One of those means an attack, or that this node is on the wrong side.
+    this.reorgs = [];
+    this.refused = new Map(); // the branch's first block -> what we know of it
+    this.onReorg = () => {};
+    this.onRefused = () => {};
     for (const { place, bytes } of store.load()) this.add(bytes, { savedAt: place });
     this.onChange = onChange;
   }
@@ -65,12 +81,8 @@ export class Chain {
 
   nextTarget(parent, time) { return nextTarget(this.network, parent, time); }
 
-  // One second after the middle of the last 11 blocks.
-  earliestTime(parent) {
-    const times = [];
-    for (let entry = parent; entry && times.length < MEDIAN_BLOCKS; entry = entry.parent) times.push(entry.time);
-    return times.sort((a, b) => a - b)[Math.floor(times.length / 2)] + 1;
-  }
+  // One second after the middle of the last 11 blocks, and on mainnet's rules not far behind the newest of them.
+  earliestTime(parent) { return earliestTime(this.network, parent); }
 
   // Checks everything a header can show by itself. Cheap rules come first, mining work last.
   checkHeader(block, parent, { saved = false } = {}) {
@@ -113,15 +125,50 @@ export class Chain {
     entry.checked = saved; // saved blocks were checked before they were saved
 
     // Saved blocks were within the limit when they won, so only new ones are checked against it.
-    const wins = entry.work > this.tip.work && (saved || !this.tooDeep(entry));
+    const more = entry.work > this.tip.work;
+    const tooDeep = more && !saved && this.tooDeep(entry);
+    const wins = more && !tooDeep;
+    const before = this.tip;
     const returned = wins ? this.switchTo(entry, block.payments) : [];
     // Only blocks that were fully checked are saved. A block on a losing branch waits in memory until it wins.
     if (saved) entry.place = savedAt;
     else if (wins) entry.place = this.store.append(bytes);
     else entry.bytes = bytes;
     this.entries.set(entry.id, entry);
+    if (entry.bytes) this.keepSide(entry);
+    if (wins && !saved) this.tipSince = this.now(); // when this node got its newest block, by its own clock (for the alarm)
+    if (tooDeep) this.noteRefused(entry);
+    if (wins && !saved && entry.parent !== before) this.noteReorg(before, entry);
     if (wins) this.onChange({ returned });
     return entry;
+  }
+
+  // This node moved from `before` to the branch that ends in `entry`.
+  noteReorg(before, entry) {
+    let fork = before;
+    while (!this.isBest(fork)) fork = fork.parent;
+    const reorg = { time: this.now(), depth: before.height - fork.height, from: fork.height + 1, left: before.id, tip: entry.id, height: entry.height };
+    this.reorgs.push(reorg);
+    if (this.reorgs.length > MAX_NOTED) this.reorgs.shift();
+    this.onReorg(reorg);
+  }
+
+  // A branch with more work than ours that this node does not follow. Each of its blocks arrives here, so one
+  // branch is one note, kept under its first block. `claimed`: the work the other node says its branch has, when only
+  // the branch's first headers were checked (peers.js, a branch that splits too far back).
+  noteRefused(entry, claimed = entry.work) {
+    let first = entry;
+    while (!this.isBest(first.parent)) first = first.parent;
+    const fork = first.parent;
+    const known = this.refused.get(first.id);
+    const note = {
+      first: known?.first ?? this.now(), time: this.now(), depth: this.tip.height - fork.height, from: fork.height + 1,
+      tip: entry.id, height: entry.height, ahead: String((claimed > entry.work ? claimed : entry.work) - this.tip.work), checkpoint: fork.height < this.checkpointHeight(),
+    };
+    this.refused.delete(first.id);
+    this.refused.set(first.id, note);
+    if (this.refused.size > MAX_NOTED) this.refused.delete(this.refused.keys().next().value);
+    if (!known) this.onRefused(note);
   }
 
   synced() {
@@ -138,6 +185,27 @@ export class Chain {
     if (fork.height < this.checkpointHeight()) return true; // never below a checkpoint, caught up or not
     if (!this.synced()) return false;
     return this.tip.height - fork.height > (this.network.maxReorg ?? Infinity);
+  }
+
+  // Keeps a losing branch's block in memory, within `maxSide` bytes: past it, the oldest go first.
+  keepSide(entry) {
+    this.side.set(entry.id, entry);
+    this.sideBytes += entry.bytes.length;
+    while (this.sideBytes > this.maxSide) this.dropSide(this.side.values().next().value);
+  }
+  leaveSide(entry) {
+    if (this.side.delete(entry.id)) this.sideBytes -= entry.bytes.length;
+    entry.bytes = undefined;
+  }
+  // Forgets a block of a losing branch and every block built on it. A block always comes after its parent, so one
+  // pass in the order they came finds them all. If its branch shows up again, its blocks are fetched again.
+  dropSide(first) {
+    const gone = new Set([first]);
+    for (const entry of this.side.values()) if (gone.has(entry.parent)) gone.add(entry);
+    for (const entry of gone) {
+      this.leaveSide(entry);
+      this.entries.delete(entry.id);
+    }
   }
 
   // The height of the newest checkpoint block this node has on its chain, or 0.
@@ -161,7 +229,7 @@ export class Chain {
         this.apply(next, next === entry ? newest : this.readPayments(next));
         if (next !== entry && next.bytes) {
           next.place = this.store.append(next.bytes);
-          next.bytes = undefined;
+          this.leaveSide(next);
         }
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
@@ -215,6 +283,7 @@ export class Chain {
         if (!this.history.has(address)) this.history.set(address, []);
         this.history.get(address).push(payment);
       }
+      if (payment.amount) this.sent.set(payment.from, (this.sent.get(payment.from) ?? 0n) + payment.amount);
     }
     this.best.push(entry);
   }
@@ -232,6 +301,11 @@ export class Chain {
         const list = this.history.get(address);
         list.pop();
         if (!list.length) this.history.delete(address);
+      }
+      if (payment.amount) {
+        const left = this.sent.get(payment.from) - payment.amount;
+        if (left) this.sent.set(payment.from, left);
+        else this.sent.delete(payment.from);
       }
     }
     entry.before = entry.payments = undefined;

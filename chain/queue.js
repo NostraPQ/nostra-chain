@@ -1,17 +1,30 @@
 // Payments waiting to get into a block.
 import { createHash } from 'node:crypto';
-import { carried, checkSignatures, decodePayment, PAYMENT_SIZE } from './payment.js';
+import { carried, checkSignatures, decodePayment, MAX_PAYMENT_SIZE, PAYMENT_SIZE } from './payment.js';
 import { keyRules } from './chain.js';
 import { Refused } from './refused.js';
 import { HEADER_SIZE } from './block.js';
-import { MAX_BLOCK_SIZE, minFee } from './rules.js';
+import { maxBlockSizeOf, minFee } from './rules.js';
 
 // These aren't rules of the blockchain. They only stop this node's queue being filled for free.
-export const MIN_FEE = minFee(PAYMENT_SIZE); // the lowest fee for a payment that carries its keys: 0.0013206 coins
+export const MIN_FEE = minFee(PAYMENT_SIZE); // the testnet's lowest fee for a payment that carries its keys: 0.0013206 coins
 export const MAX_PER_SENDER = 10;
 const MAX_SIZE = 1000;
+// How many bytes of a block a miner fills, header included, unless told otherwise (`fill`): 1 MB, also on a network
+// whose rule allows more (mainnet: 4 MB). Not a rule of blocks, so a miner may choose more, up to the network's limit.
+// Full 4 MB blocks every minute would add 5.8 GB a day to every node for a few tenths of a coin in fees a block.
+export const DEFAULT_FILL = 1_000_000;
 const MAX_REFUSED = 10_000; // fingerprints of payments whose signatures failed, so a repeat costs no new check
-const ROOM = MAX_BLOCK_SIZE - HEADER_SIZE; // bytes for payments in one block
+// A payment that comes before the ones ahead of it in its sender's line (they are still on their way, or the block
+// that makes room for it hasn't arrived) is held, not dropped: nodes pass a payment on once, so a dropped one is gone
+// for this node's miner. Held payments wait outside the queue until their turn, within these limits.
+export const HELD_PER_SENDER = MAX_PER_SENDER;
+export const MAX_HELD = 200; // all senders together
+export const HELD_FOR = 10 * 60_000; // milliseconds
+const HOLD_AHEAD = 2n * BigInt(MAX_PER_SENDER); // counters up to this far past the sender's last one in a block
+// After each block, a node offers this many waiting payments again (the first of each sender's line, best fee first),
+// for nodes that missed one. Nodes that have it already turn it away at no cost.
+export const OFFER_AGAIN = 8;
 
 // True if `a` pays less for each byte than `b`. Miners are paid by fee, but space is what a block runs out of.
 const cheaper = (a, b) => a.fee * BigInt(b.bytes.length) < b.fee * BigInt(a.bytes.length);
@@ -24,53 +37,142 @@ function badSignature(cheat) {
 }
 
 export class Queue {
-  constructor(chain, { maxSize = MAX_SIZE } = {}) {
+  constructor(chain, { maxSize = MAX_SIZE, fill = DEFAULT_FILL, maxHeld = MAX_HELD } = {}) {
+    if (!Number.isSafeInteger(fill) || fill < HEADER_SIZE + MAX_PAYMENT_SIZE) throw new Error(`A block must be filled to at least ${HEADER_SIZE + MAX_PAYMENT_SIZE} bytes, enough for one payment.`);
     this.chain = chain;
     this.maxSize = maxSize;
+    this.checks = 0;
+    this.room = Math.min(fill, maxBlockSizeOf(chain.network)) - HEADER_SIZE; // bytes for payments in one block
     this.payments = new Map(); // id -> payment
     this.lines = new Map(); // sender -> its payments, in order
     this.refused = new Set(); // sha256 of the whole bytes, signatures included, of payments with bad signatures
+    this.onBadSignature = null; // (sender, sha256 of the bytes): called once for each payment refused for its signatures (tries.js)
+    this.maxHeld = maxHeld;
+    this.held = new Map(); // sender -> Map(counter -> { bytes, at })
+    this.fresh = []; // held payments that went into the queue since takeFresh(), in order: to pass on
   }
 
   get size() { return this.payments.size; }
+  get heldCount() { return [...this.held.values()].reduce((sum, mine) => sum + mine.size, 0); }
   get(id) { return this.payments.get(id); }
   nextNonce(address) { return this.chain.account(address).nonce + BigInt(this.lines.get(address)?.length ?? 0); }
 
   // `checked` payments come from our own blocks or queue, so their signatures are already known to be good,
-  // as long as the account's keys haven't changed since.
+  // as long as the account's keys haven't changed since. Held payments of the same sender that can follow it go
+  // in after it (takeFresh() gives them, to pass on).
   add(bytes, { checked = false } = {}) {
+    const payment = this.accept(bytes, { checked });
+    this.promote(payment.from);
+    return payment;
+  }
+
+  // `checkedWith`: the keys a payment's signatures were already checked with (from our own queue), kept across a refresh.
+  accept(bytes, { checked = false, checkedWith } = {}) {
     // The whole bytes, not the id: the id leaves out the signatures, so a forgery must not block the real payment.
     const print = createHash('sha256').update(bytes).digest('hex');
     if (this.refused.has(print)) throw badSignature(false);
     const payment = decodePayment(Uint8Array.from(bytes), this.chain.network);
+    if (checked && checkedWith) payment.checkedWith = checkedWith;
     const { id, from, amount, fee, nonce } = payment;
     if (this.payments.has(id) || this.chain.payment(id)) throw new Refused('This payment was already sent.');
     if (payment.expires && payment.expires <= this.chain.tip.height) throw new Refused(`This payment expired at block ${payment.expires}.`);
-    const lowest = minFee(bytes.length);
+    const lowest = minFee(bytes.length, this.chain.network); // the network's own lowest fee (rules.js)
     if (fee < lowest) throw new Refused(`The fee is too low. For ${bytes.length} bytes it must be at least ${lowest} units.`);
     const line = this.lines.get(from) ?? [];
     if (line.some(waiting => waiting.kind === 'keyChange')) throw new Refused('This account has a key change waiting. Send this after the next block.');
     if (payment.kind === 'keyChange' && line.length) throw new Refused('Payments from this account are still waiting. Change keys after the next block.');
     const next = this.nextNonce(from);
-    if (nonce !== next) throw new Refused(`This payment's counter should be ${next}, not ${nonce}.`);
+    if (nonce !== next) {
+      const refused = new Refused(`This payment's counter should be ${next}, not ${nonce}.`);
+      if (nonce > next && !checked) this.hold(payment, print, refused);
+      throw refused;
+    }
     const planned = line.reduce((sum, waiting) => sum + waiting.amount + waiting.fee, 0n);
     if (planned + amount + fee > this.chain.account(from).spendable) throw new Refused("This account doesn't have enough coins it can spend.");
-    if (line.length >= MAX_PER_SENDER) throw new Refused('This account has too many payments waiting. Try again after the next block.');
+    if (line.length >= MAX_PER_SENDER) {
+      const refused = new Refused('This account has too many payments waiting. Try again after the next block.');
+      if (!checked) this.hold(payment, print, refused);
+      throw refused;
+    }
     const worst = this.size >= this.maxSize ? this.cheapest(from) : null;
     if (this.size >= this.maxSize && !(worst && cheaper(worst, payment))) throw new Refused('The queue is full. Try a higher fee.');
-    const { signer } = keyRules(payment, this.chain.account(from), reason => new Refused(reason));
-    const own = carried(payment);
-    if (!(checked && (own || payment.checkedWith === signer)) && !checkSignatures(payment, this.chain.network, signer)) {
-      if (this.refused.size >= MAX_REFUSED) this.refused.delete(this.refused.values().next().value);
-      this.refused.add(print);
-      // Keys that come with the payment can't change, so a bad signature there is never an honest mistake.
-      throw badSignature(Boolean(own));
-    }
-    payment.checkedWith = signer;
+    this.verify(payment, print, checked);
     if (worst) this.remove(worst);
     this.payments.set(id, payment);
     this.lines.set(from, [...line, payment]);
     return payment;
+  }
+
+  verify(payment, print, checked) {
+    const { signer } = keyRules(payment, this.chain.account(payment.from), reason => new Refused(reason));
+    const own = carried(payment);
+    if (checked && (own || payment.checkedWith === signer)) {
+      payment.checkedWith = signer;
+      return;
+    }
+    this.checks++; // signature checks done, for the measurements and tests
+    if (!checkSignatures(payment, this.chain.network, signer)) {
+      if (this.refused.size >= MAX_REFUSED) this.refused.delete(this.refused.values().next().value);
+      this.refused.add(print);
+      if (!checked) this.onBadSignature?.(payment.from, print); // not for a waiting payment that a key change made invalid
+      // Keys that come with the payment can't change, so a bad signature there is never an honest mistake.
+      throw badSignature(Boolean(own));
+    }
+    payment.checkedWith = signer;
+  }
+
+  // Keeps a payment that can't go in yet only because of its place in its sender's line, then refuses it all the
+  // same (`refused`, with `held` set): it was not added, and isn't passed on until it is. Its signatures are checked
+  // now, so a held payment always cost its sender real keys. Coins are checked when it goes in.
+  hold(payment, print, refused) {
+    const { from, nonce, amount, fee } = payment;
+    this.dropStale();
+    const account = this.chain.account(from);
+    if (payment.kind === 'keyChange' || nonce >= account.nonce + HOLD_AHEAD) return;
+    // Only from an account that could pay for it, so new empty accounts can't fill the room for free.
+    if (amount + fee > account.spendable) return;
+    const mine = this.held.get(from) ?? new Map();
+    if (mine.has(nonce) || mine.size >= HELD_PER_SENDER || this.heldCount >= this.maxHeld) return;
+    this.verify(payment, print, false);
+    mine.set(nonce, { bytes: payment.bytes, at: Date.now() });
+    this.held.set(from, mine);
+    refused.message += ' It is held for up to 10 minutes, and goes in when the payments before it do.';
+    refused.held = true;
+  }
+
+  // Held payments that are now next in their sender's line go into the queue, in order.
+  promote(from) {
+    const mine = this.held.get(from);
+    while (mine?.size && (this.lines.get(from)?.length ?? 0) < MAX_PER_SENDER) {
+      const next = this.nextNonce(from);
+      const entry = mine.get(next);
+      if (!entry) break;
+      mine.delete(next);
+      try {
+        this.fresh.push(this.accept(entry.bytes, { checked: true }));
+      } catch (error) {
+        if (!(error instanceof Refused) || error.cheat) throw error;
+        break; // not enough coins after all, say: the rest wait behind it, and expire
+      }
+    }
+    if (mine && !mine.size) this.held.delete(from);
+  }
+
+  // Held payments that are too old, or whose counter a block has used already.
+  dropStale() {
+    const oldest = Date.now() - HELD_FOR;
+    for (const [from, mine] of this.held) {
+      const used = this.chain.account(from).nonce;
+      for (const [nonce, entry] of mine) if (entry.at < oldest || nonce < used) mine.delete(nonce);
+      if (!mine.size) this.held.delete(from);
+    }
+  }
+
+  takeFresh() { return this.fresh.splice(0); }
+
+  // The first waiting payment of each sender, best fee per byte first: offered again after a block (OFFER_AGAIN).
+  firstInLines(count = OFFER_AGAIN) {
+    return [...this.lines.values()].map(line => line[0]).sort((a, b) => (cheaper(a, b) ? 1 : cheaper(b, a) ? -1 : 0)).slice(0, count);
   }
 
   // The lowest fee that can go without leaving a gap: only the last payment of another sender.
@@ -95,19 +197,24 @@ export class Queue {
     this.lines.clear();
     for (const payment of all) {
       try {
-        this.add(payment.bytes, { checked: true });
+        // The same keys as before: no need to check its signatures again (a key change gives new keys, so they are).
+        this.accept(payment.bytes, { checked: true, checkedWith: payment.checkedWith });
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
       }
     }
-    return returned.filter(payment => this.payments.has(payment.id));
+    // Then what was held for this block: it may have made room, or used counters held payments were waiting behind.
+    this.dropStale();
+    for (const from of [...this.held.keys()]) this.promote(from);
+    // To pass on: payments back from a losing chain, and held ones that went in.
+    return [...returned.filter(payment => this.payments.has(payment.id)), ...this.takeFresh()];
   }
 
   // The best fees per byte that fit in one block, keeping each sender's payments in order.
   pick() {
     const lines = [...this.lines.values()].map(line => [...line]);
     const picked = [];
-    let room = ROOM;
+    let room = this.room;
     while (lines.length) {
       const best = lines.reduce((top, line) => (cheaper(top[0], line[0]) ? line : top));
       const payment = best.shift();

@@ -446,6 +446,11 @@ test('a private miner still can not reverse a payment on a node that stays conne
   robber.peers.dial(4304);
   await until(() => logs.some(line => /splits more than 6 blocks/.test(line)));
   await wait(300);
+  // The alarm has it too (GET /api/reorgs), from the first header alone: our 7 blocks from block 4 on.
+  const refused = [...shop.chain.refused.values()];
+  assert.equal(refused.length, 1);
+  assert.deepEqual({ depth: refused[0].depth, from: refused[0].from, checkpoint: refused[0].checkpoint }, { depth: 7, from: fork.height + 1, checkpoint: false });
+  assert.equal(refused[0].ahead, String(robber.chain.tip.work - kept.work));
   assert.equal(shop.chain.tip, kept);
   assert.equal(honest.chain.tip.id, kept.id);
   assert.ok(!shop.chain.alone && shop.chain.synced());

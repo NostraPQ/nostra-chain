@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { concat, fromHex, fromNumber } from '../bytes.js';
 import { startNode } from '../node.js';
 import { encodeMessage, TYPES } from '../peers.js';
-import { mineMany, network, until } from './helpers.js';
+import { freePort, mineMany, network, until } from './helpers.js';
 
-let api = 4330; // each test gets its own, so fetch never reuses a closed connection
+let api; // each test gets its own free one, so fetch never reuses a closed connection
 const FAR_AHEAD = 1_000_000n; // work, on a network where a block is worth 1
 
 function starter(t) {
@@ -51,7 +51,7 @@ test('a node that is still far behind the node it connected to does not say sync
   await slowSeed(4307, closing);
   // `catchUp` is how long a node waits before the 6-block limit applies again (10 minutes on a real node).
   // A full download of the testnet takes longer than that, which is how miner 0.5.0 said "Synced" 600 blocks behind.
-  const node = await start(4304, { peers: [4307], api: ++api, catchUp: 100 });
+  const node = await start(4304, { peers: [4307], api: (api = await freePort()), catchUp: 100 });
   mineMany(node.chain, 3); // it has some recent blocks of its own, like a node half way through a download
   await until(() => node.peers.count === 1);
   await until(() => !node.chain.alone); // the wait is over
@@ -63,7 +63,7 @@ test('a node that is still far behind the node it connected to does not say sync
 
 test('a stranger who only claims a longer chain can not make a public node say it is behind', async t => {
   const { start } = starter(t);
-  const node = await start(4304, { api: ++api, open: true, catchUp: 100 });
+  const node = await start(4304, { api: (api = await freePort()), open: true, catchUp: 100 });
   const friend = await start(4305, { peers: [4304] });
   mineMany(node.chain, 3);
   await until(() => friend.chain.tip.id === node.chain.tip.id && !node.chain.alone);
@@ -92,7 +92,7 @@ test('a node says synced once it has every block, and not synced again when it f
   const { start } = starter(t);
   const seed = await start(4305);
   mineMany(seed.chain, 30);
-  const node = await start(4304, { peers: [4305], api: ++api });
+  const node = await start(4304, { peers: [4305], api: (api = await freePort()) });
   await until(() => node.chain.tip.id === seed.chain.tip.id && !node.chain.alone);
   assert.equal((await status()).synced, true);
 

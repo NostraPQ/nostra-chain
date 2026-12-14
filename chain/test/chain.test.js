@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeBlock, HEADER_SIZE } from '../block.js';
 import { decodePayment, PAYMENT_SIZE, SIGNED_SIZE } from '../payment.js';
-import { COIN, genesisFor, MAINNET_REWARD, MAX_BLOCK_SIZE, mined, minFee, NETWORKS, REWARD, REWARD_WAIT, rewardAt } from '../rules.js';
+import { burned, burnedAt, COIN, genesisFor, MAINNET_REWARD, MAX_BLOCK_SIZE, mined, minFee, NETWORKS, REWARD, REWARD_WAIT, rewardAt, scheduledAt, supplyLimit } from '../rules.js';
 import { balance, makeBlock, memoryStore, mine, mineMany, network, newChain, pay, person } from './helpers.js';
 
 const ana = person('ana');
@@ -226,18 +226,69 @@ test('rewards halve on schedule, then a tail reward pays every block forever', (
   mineMany(chain, 12 + REWARD_WAIT, { miner: ana.address });
   assert.equal(chain.account(ana.address).balance, mined(halving, chain.tip.height));
   assert.equal(chain.account(ana.address).spendable, mined(halving, chain.tip.height - REWARD_WAIT + 1));
-  // Mainnet: 118.91171993 coins, halving every 2,102,400 blocks, then 2 coins a block from the seventh era.
-  const mainnet = { reward: MAINNET_REWARD };
-  assert.equal(rewardAt(mainnet, 1), 11_891_171_993n);
-  assert.equal(rewardAt(mainnet, 2_102_401), 11_891_171_993n / 2n);
-  assert.equal(rewardAt(mainnet, 6 * 2_102_400), 11_891_171_993n >> 5n); // still above 2 coins
-  assert.equal(rewardAt(mainnet, 6 * 2_102_400 + 1), 2n * COIN); // the halving would give 1.86: the tail takes over
-  assert.equal(rewardAt(mainnet, 1e9), 2n * COIN);
-  const beforeTail = mined(mainnet, 6 * 2_102_400) / COIN;
-  assert.ok(beforeTail > 492_000_000n && beforeTail < 500_000_000n, String(beforeTail));
-  assert.equal(mined(mainnet, 6 * 2_102_400 + 525_600) - mined(mainnet, 6 * 2_102_400), 525_600n * 2n * COIN); // about 1 million a year
-  // The testnet keeps a flat 10 coins.
+  // A schedule with a tail has no end, so it has no limit. Nothing is burned unless the rules say so.
+  assert.equal(supplyLimit(halving), null);
+  assert.equal(burned(halving, 1000), 0n);
+  // The testnet keeps a flat 10 coins, burns nothing and has no limit.
   assert.equal(rewardAt(NETWORKS.testnet, 9_999_999), REWARD);
+  assert.equal(burnedAt(NETWORKS.testnet, 9_999_999), 0n);
+  assert.equal(burned(NETWORKS.testnet, 5000), 0n);
+  assert.equal(mined(NETWORKS.testnet, 5000), 5000n * REWARD);
+  assert.equal(supplyLimit(NETWORKS.testnet), null);
+});
+
+test('mainnet burns a quarter of each block reward, halves every 2,102,400 blocks and has no tail', () => {
+  const mainnet = { reward: MAINNET_REWARD, reserve: 500_000_000n * COIN };
+  const era = MAINNET_REWARD.halving;
+  assert.deepEqual(MAINNET_REWARD, { first: 11_891_171_993n, halving: 2_102_400, tail: 0n, burn: 25 });
+  // Block 1: the schedule gives 118.91171993 coins. The miner is paid 89.18378994 and 29.72792999 is burned.
+  assert.deepEqual([scheduledAt(mainnet, 1), rewardAt(mainnet, 1), burnedAt(mainnet, 1)], [11_891_171_993n, 8_918_378_994n, 2_972_792_999n]);
+  assert.deepEqual([scheduledAt(mainnet, era), rewardAt(mainnet, era)], [11_891_171_993n, 8_918_378_994n]);
+  assert.deepEqual([scheduledAt(mainnet, era + 1), rewardAt(mainnet, era + 1), burnedAt(mainnet, era + 1)], [5_945_585_996n, 4_459_189_497n, 1_486_396_499n]);
+  assert.equal(rewardAt(mainnet, 0), 0n);
+  // The miner's part is rounded down, so the two parts always add up to the scheduled amount, to the unit.
+  for (let n = 0; n < 40; n++) {
+    const height = n * era + 1;
+    assert.equal(rewardAt(mainnet, height) + burnedAt(mainnet, height), scheduledAt(mainnet, height));
+    assert.ok(rewardAt(mainnet, height) * 100n <= scheduledAt(mainnet, height) * 75n);
+  }
+  // No tail: the schedule runs down to a single unit and then stops for good.
+  assert.deepEqual([scheduledAt(mainnet, 32 * era + 1), rewardAt(mainnet, 32 * era + 1), burnedAt(mainnet, 32 * era + 1)], [2n, 1n, 1n]);
+  assert.deepEqual([scheduledAt(mainnet, 34 * era), rewardAt(mainnet, 34 * era), burnedAt(mainnet, 34 * era)], [1n, 0n, 1n]);
+  assert.deepEqual([scheduledAt(mainnet, 34 * era + 1), rewardAt(mainnet, 34 * era + 1), burnedAt(mainnet, 34 * era + 1)], [0n, 0n, 0n]);
+  assert.equal(rewardAt(mainnet, 1e9), 0n);
+  // All of it, for all time: about 375 million coins to miners and 125 million burned, out of a 500 million schedule.
+  const end = 64 * era;
+  assert.equal(mined(mainnet, end), 37_499_999_945_616_000n); // 374,999,999.45616
+  assert.equal(burned(mainnet, end), 12_500_000_019_014_400n); // 125,000,000.190144
+  assert.equal(mined(mainnet, 1e9), mined(mainnet, end));
+  assert.equal(burned(mainnet, 1e9), burned(mainnet, end));
+  // The limit is the schedule plus the reserve: just under 1 billion coins, and the burn keeps the real supply under it.
+  assert.equal(supplyLimit(mainnet), mined(mainnet, end) + burned(mainnet, end) + 500_000_000n * COIN);
+  assert.equal(supplyLimit(mainnet), 99_999_999_964_630_400n); // 999,999,999.646304
+  assert.ok(supplyLimit(mainnet) <= 1_000_000_000n * COIN);
+  assert.ok(mined(mainnet, end) + 500_000_000n * COIN < 875_000_000n * COIN);
+  // Part way: the sums are the per-block amounts added up.
+  assert.equal(mined(mainnet, era + 10), BigInt(era) * 8_918_378_994n + 10n * 4_459_189_497n);
+  assert.equal(burned(mainnet, era + 10), BigInt(era) * 2_972_792_999n + 10n * 1_486_396_499n);
+});
+
+test('a block on mainnet rules pays the miner three quarters of the reward and every fee', () => {
+  const burning = { ...network, reward: { first: 8n * COIN, halving: 5, tail: 0n, burn: 25 } };
+  assert.deepEqual([1, 5, 6, 11, 16].map(height => rewardAt(burning, height) / (COIN / 2n)), [12n, 12n, 6n, 3n, 1n]); // 6, 6, 3, 1.5 and 0.75 coins
+  const chain = newChain({ network: burning });
+  mineMany(chain, REWARD_WAIT + 1, { miner: ana.address });
+  const fee = 345_678n;
+  mine(chain, { miner: cat.address, payments: [pay(ana, ben, { amount: COIN, fee, on: burning })] });
+  // The miner gets its three quarters and the whole fee: no part of a fee is burned.
+  assert.equal(chain.tip.height, REWARD_WAIT + 2);
+  assert.equal(chain.account(cat.address).balance, rewardAt(burning, chain.tip.height) + fee);
+  assert.equal(chain.account(ben.address).balance, COIN);
+  // Every coin held is a coin paid to a miner: the burned part is in no account.
+  const held = [ana, ben, cat].reduce((sum, who) => sum + chain.account(who.address).balance, 0n);
+  assert.equal(held, mined(burning, chain.tip.height));
+  assert.equal(mined(burning, chain.tip.height) + burned(burning, chain.tip.height), [...Array(chain.tip.height).keys()].reduce((sum, n) => sum + scheduledAt(burning, n + 1), 0n));
+  assert.ok(burned(burning, 1000) * 3n >= mined(burning, 1000)); // the rounding goes to the burn, never to the miner
 });
 
 test('the lowest fee is priced by size', () => {

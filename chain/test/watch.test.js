@@ -87,7 +87,7 @@ test('while a node catches up with its peers, the screen shows how far the sync 
   const { createServer } = await import('node:http');
   const status = {
     network: 'testnet', height: 120, tip: 'ab'.repeat(32), difficulty: '1000', peers: 2, synced: false, miningPaused: false, waiting: 0, uptime: 60,
-    sync: { work: '250', best: '1000' }, mining: { address: ana.address, threads: 1, hashrate: 0, average: 0, blocks: 0, thisNode: 0, earned: '0', history: [] },
+    sync: { work: '250', best: '1000' }, mining: { address: ana.address, threads: 1, hashrate: 0, average: 0, blocks: 5, thisNode: 5, earned: '44591000000', history: [] },
   };
   const answers = { status, network: { name: 'testnet', blockTime: 'About 120 seconds' }, blocks: [] };
   const server = createServer((request, response) => {
@@ -100,6 +100,10 @@ test('while a node catches up with its peers, the screen shows how far the sync 
   const text = await screen(4398, '--frame', '100');
   assert.match(text, /Syncing\s+█+░+\s+25\.0%\s+block 120/);
   assert.doesNotMatch(text, /Mining #/);
+  // blocks mined on the old tip while syncing are soon dropped: no found or earned count yet
+  assert.match(text, /This node +counts once synced/);
+  assert.match(text, /Earned +counts once synced/);
+  assert.doesNotMatch(text, /445\.91|★ 5/);
   status.sync.work = '1000'; // caught up: the mining line comes back
   assert.match(await screen(4398, '--frame', '100'), /Mining #121/);
 });

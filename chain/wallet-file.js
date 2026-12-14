@@ -40,6 +40,18 @@ export function readWallet(file) {
 
 export const backupFor = (wallet, generation = 0) => (generation === 0 ? wallet.backup : wallet.later?.[generation - 1]);
 
+// One wallet file serves every network, and the same keys make the same address on each. A key change happens on one
+// network only, so each network's own node says which key generation its account is at. The 24-word kind is safe:
+// every generation comes from the same words. The kind from before 0.3.1 keeps the new keys of its key changes in one
+// list (`later`), which can only follow one network: the testnet, where those files were made. On a network with
+// the mainnet's rules (the mainnet, the rehearsal) it signs only with its first keys and doesn't change keys, so a key
+// change on one network never decides, or overwrites, the keys of another. Returns what is wrong, or null.
+export function keyListProblem(wallet, network, generation, changing = false) {
+  const mainnetRules = network?.test === false || /rehearsal/i.test(network?.name ?? '');
+  if (isVault(wallet) || !mainnetRules || (!changing && generation === 0)) return null;
+  return `This wallet file is from before 0.3.1. Its key changes are kept for the testnet only, so on ${network.name} it ${changing ? "can't change keys" : "can't sign for an account whose keys were changed"}. Make a 24-word wallet for it: ${RUN} new`;
+}
+
 // The keys for a key generation (0 until the first key change). With the 24-word kind, every generation comes from
 // the same words.
 export async function openWallet(file, generation = 0, password) {

@@ -1,11 +1,12 @@
 // Measures this computer on a completely full block. Takes about two minutes, mostly signing.
+// `node measure.js mainnet` does it with a block of mainnet's size, which takes four times as long.
 import { decodeBlock, encodeHeader, HEADER_SIZE, paymentsHash, powHash } from './block.js';
 import { concat } from './bytes.js';
 import { Chain } from './chain.js';
 import { checkSignatures, createKeys, decodePayment, keysAddress, PAYMENT_SIZE, signPayment } from './payment.js';
-import { MAX_BLOCK_SIZE, NETWORKS, REWARD_WAIT } from './rules.js';
+import { mainnetLike, maxBlockSizeOf, NETWORKS, REWARD_WAIT } from './rules.js';
 
-const network = NETWORKS.instant;
+const network = process.argv[2] === 'mainnet' ? mainnetLike('Measure', 'nostra-measure', NETWORKS.instant.startTime, { startWork: 1n }) : NETWORKS.instant;
 const time = (name, action, times = 1) => {
   const start = performance.now();
   let result;
@@ -30,7 +31,7 @@ const keys = time('Make a wallet', () => createKeys());
 const address = keysAddress(keys);
 for (let i = 0; i < REWARD_WAIT; i++) chain.add(makeBlock(address));
 
-const count = Math.floor((MAX_BLOCK_SIZE - HEADER_SIZE) / PAYMENT_SIZE);
+const count = Math.floor((maxBlockSizeOf(network) - HEADER_SIZE) / PAYMENT_SIZE);
 let nonce = 0n;
 const payments = [];
 time('Sign a payment', () => payments.push(signPayment(keys, { to: address, amount: 1n, fee: 0n, nonce: nonce++ }, network)), count);

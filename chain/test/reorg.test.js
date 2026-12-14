@@ -42,6 +42,33 @@ test('a short fork of up to 6 blocks is still settled by work', () => {
   assert.equal(balance(chain, ben), 0n);
 });
 
+test('what an address has sent is added up from the blocks of the winning chain only', () => {
+  const chain = newChain();
+  mine(chain, { miner: ana.address });
+  mineMany(chain, REWARD_WAIT);
+  assert.equal(chain.sent.has(ana.address), false);
+  const fork = chain.tip;
+  mine(chain, { payments: [pay(ana, ben, { amount: 5n * 10n ** 8n }), pay(ana, thief, { amount: 3n, nonce: 1n })] });
+  mine(chain, { payments: [pay(ana, ben, { amount: 7n, nonce: 2n })] });
+  assert.equal(chain.sent.get(ana.address), 5n * 10n ** 8n + 3n + 7n); // amounts only, the three fees are not in it
+  assert.equal(chain.sent.has(ben.address), false, 'receiving is not sending');
+  // A branch with more work that has only one of Ana's payments: the sum follows the chain.
+  let rival = mine(chain, { parent: fork, payments: [pay(ana, ben, { amount: 9n })] });
+  for (let i = 0; i < 2; i++) rival = mine(chain, { parent: rival, miner: thief.address });
+  assert.equal(chain.tip, rival);
+  assert.equal(chain.sent.get(ana.address), 9n);
+  // And one with none of them: nothing sent, nothing kept.
+  let empty = fork;
+  for (let i = 0; i < 4; i++) empty = mine(chain, { parent: empty, miner: thief.address });
+  assert.equal(chain.tip, empty);
+  assert.equal(chain.sent.has(ana.address), false);
+  // A node that reads the same blocks from disk again has the same sums.
+  mine(chain, { payments: [pay(ana, ben, { amount: 11n })] });
+  const again = newChain({ store: chain.store });
+  assert.equal(again.tip.id, chain.tip.id);
+  assert.deepEqual([...again.sent], [[ana.address, 11n]]);
+});
+
 test('the limit is a network setting', () => {
   assert.equal(network.maxReorg, 6);
   const { chain, fork } = paidAndBuried(7);
@@ -49,6 +76,26 @@ test('the limit is a network setting', () => {
   let rival = fork;
   for (let i = 0; i < 8; i++) rival = mine(chain, { parent: rival, miner: thief.address });
   assert.equal(chain.tip, rival);
+});
+
+test('mainnet rewrites up to 30 blocks, so a split of up to about 30 minutes joins by itself', async () => {
+  const { MAINNET_MAX_REORG, MAINNET_SETTLED, mainnetLike, NETWORKS, settledAt } = await import('../rules.js');
+  assert.equal(MAINNET_MAX_REORG, 30);
+  assert.equal(mainnetLike('x', 'x-1', 1_000_000).maxReorg, 30);
+  assert.equal(NETWORKS.testnet.maxReorg, 6); // the testnet keeps 6
+  assert.ok(settledAt(mainnetLike('x', 'x-1', 1_000_000)).usual === MAINNET_SETTLED && MAINNET_SETTLED > MAINNET_MAX_REORG);
+  // With the limit at 30: a branch with more work that rewrites 26 blocks wins, one that would rewrite 31 doesn't.
+  const near = paidAndBuried(26);
+  near.chain.network = { ...near.chain.network, maxReorg: 30 };
+  let rival = near.fork;
+  for (let i = 0; i < 27; i++) rival = mine(near.chain, { parent: rival, miner: thief.address });
+  assert.equal(near.chain.tip, rival);
+  const far = paidAndBuried(31);
+  far.chain.network = { ...far.chain.network, maxReorg: 30 };
+  const kept = far.chain.tip;
+  rival = far.fork;
+  for (let i = 0; i < 32; i++) rival = mine(far.chain, { parent: rival, miner: thief.address });
+  assert.equal(far.chain.tip, kept);
 });
 
 test('a payment can not go into a block after it expires, and a stale one leaves the queue', async () => {

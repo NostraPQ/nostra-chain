@@ -72,13 +72,15 @@ test('two new nodes tell each other their version and reward address', async t =
   const [seenByA] = [...a.peers.connections], [seenByB] = [...b.peers.connections];
   assert.deepEqual(seenByB.about, { version, open: false, mining: false, reward: ana.address });
   assert.deepEqual(seenByA.about, { version, open: false, mining: false, reward: null });
-  assert.equal(seenByA.level, 1);
+  assert.equal(seenByA.level, 2); // and both can set up a protected link (link.test.js)
   assert.equal(a.peers.unnamed, 1);
   assert.equal(b.peers.unnamed, 0);
 });
 
 test('a node of an older version is never sent the new message, and a newer one is', async t => {
-  const node = await starter(t)(4304, [], { reward: ana.address });
+  // Protected links are off here, so every message can be read by hand. With them on, a node that says level 2 or
+  // more is expected to set one up first (link.test.js).
+  const node = await starter(t)(4304, [], { reward: ana.address, links: 'off' });
   mineMany(node.chain, 3);
   const old = await byHand(4304); // versions up to 0.3.3 end their hello with 8 random bytes
   const almost = await byHand(4304, { mark: Buffer.from('NST\x00') }); // the mark, but level 0

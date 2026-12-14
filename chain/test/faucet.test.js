@@ -138,7 +138,7 @@ test('the API gives coins, and describes the network for the testnet page', asyn
   assert.deepEqual(await response.json(), {
     name: 'Nostra test', id: 'nostra-instant', prefix: '0x', blockTime: 'About 60 seconds', mining: 'Proof of work, scrypt',
     reward: '10 testnet N a block', fees: 'At least 0.0001 N for each 1,000 bytes. All of it goes to the miner',
-    signatures: 'ML-DSA-65 and SLH-DSA-SHA2-128s', unit: '0.00000001 N', blockSize: '1 MB', features: { keyChange: true, keysOnce: true },
+    signatures: 'ML-DSA-65 and SLH-DSA-SHA2-128s', unit: '0.00000001 N', blockSize: '1 MB', settled: { usual: 7, large: 30 }, features: { keyChange: true, keysOnce: true },
     version: JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version,
   });
   node.chain.add(makeBlock(node.chain)); // still running

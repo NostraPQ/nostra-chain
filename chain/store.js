@@ -5,9 +5,10 @@
 import { createHash } from 'node:crypto';
 import { closeSync, fdatasyncSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { MAX_BLOCK_SIZE } from './rules.js';
 
 const HEAD = 36;
+const LONGEST_RECORD = 16_000_000; // bytes. No network has bigger blocks, so a longer length means a damaged file
+const PIECE = 1_000_000; // bytes moved at a time when a damaged end is put aside
 const sum = bytes => createHash('sha256').update(bytes).digest();
 
 export function openStore(folder) {
@@ -29,14 +30,14 @@ export function openStore(folder) {
   const record = at => {
     const head = readAt(at, HEAD);
     const length = head?.readUInt32BE(0);
-    if (!head || length > MAX_BLOCK_SIZE) return null;
+    if (!head || length > LONGEST_RECORD) return null;
     const bytes = readAt(at + HEAD, length);
     return bytes && sum(bytes).equals(head.subarray(4)) ? bytes : null;
   };
   // Moves everything after the last good block to its own file.
   const cutFrom = at => {
     const damaged = openSync(join(folder, `damaged-${at}-${Date.now()}.dat`), 'w');
-    for (let from = at; from < end; from += MAX_BLOCK_SIZE) writeSync(damaged, readAt(from, Math.min(MAX_BLOCK_SIZE, end - from)));
+    for (let from = at; from < end; from += PIECE) writeSync(damaged, readAt(from, Math.min(PIECE, end - from)));
     fdatasyncSync(damaged);
     closeSync(damaged);
     ftruncateSync(file, at);

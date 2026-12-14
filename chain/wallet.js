@@ -13,10 +13,10 @@ import { fromHex, toHex } from './bytes.js';
 import { addressOf, carried, checkHash, checkLattice, createKeys, decodePayment, FORMS, signKeyChange, signPayment } from './payment.js';
 import { addressFor, entropyToPhrase, keysFor, newEntropy, phraseToEntropy } from './phrase.js';
 import { qrMatrix } from './qr.js';
-import { COIN, expiryFrom, minFee, NETWORKS } from './rules.js';
+import { COIN, DEFAULT_NETWORK, expiryFrom, minFee, NETWORKS } from './rules.js';
 import { amber, bold, colours, dim, green, light, lilac, pad, panel, red, table } from './style.js';
 import { isVault, lockVault, openVault, passwordProblem } from './vault.js';
-import { askHidden, askPassword, openWallet, readWallet, saveWallet } from './wallet-file.js';
+import { askHidden, askPassword, keyListProblem, openWallet, readWallet, saveWallet } from './wallet-file.js';
 import { MAIN, nameProblem, walletStore } from './wallet-store.js';
 
 const LAUNCHED = Boolean(process.env.NOSTRA_LAUNCHER); // started as `nostra wallet …`
@@ -57,12 +57,12 @@ const HELP = () => [
   panel('OPTIONS', [
     ['--wallet <name>', `which wallet (now ${safely(() => store.default(), MAIN)}). Short: -w`],
     ['--file <file>', 'a wallet file anywhere, by its path'],
-    ['--api <where>', 'your node’s API port (4310), an https address, or public'],
+    ['--api <where>', `your node’s API port (${NETWORKS[DEFAULT_NETWORK].api}), an https address${DEFAULT_NETWORK === 'testnet' ? ', or public' : ''}`],
     ['--fee <amount>', 'normally the lowest for the payment’s size'],
     ['--yes', 'send without asking, for scripts'],
     ['--wait, --no-wait', 'send: watch until it’s in a block, or don’t'],
     ['--json', 'answers as JSON, for scripts'],
-    ['--network', 'testnet, or local for practice on one computer'],
+    ['--network', `${DEFAULT_NETWORK === 'testnet' ? 'testnet' : `${DEFAULT_NETWORK}, testnet`}, or local for practice on one computer`],
   ], 80),
   '',
   `  ${dim('Payments are signed on this computer with two post-quantum signatures:')}`,
@@ -80,7 +80,7 @@ function readArgs() {
         name: { type: 'string' }, // new, create and restore: the new wallet's name
         file: { type: 'string' }, // a wallet file by its path, instead of a name
         api: { type: 'string', default: process.env.NOSTRA_API }, // a port, an address, or "public"; see findApi below
-        network: { type: 'string', default: 'testnet' }, // or local, for trying things on one computer
+        network: { type: 'string', default: DEFAULT_NETWORK }, // or local, for trying things on one computer
         fee: { type: 'string' }, // normally the lowest fee for the payment's size
         yes: { type: 'boolean', default: false }, // send without asking first, for scripts
         wait: { type: 'boolean', default: false }, // send: watch until the payment is in a block (the usual in a terminal)
@@ -188,17 +188,21 @@ async function findApi() {
   const asked = options.api;
   if (asked) {
     if (/^\d{1,5}$/.test(asked)) return (base = `http://127.0.0.1:${asked}/api`);
-    if (asked === 'public') return (base = PUBLIC_API);
+    if (asked === 'public') {
+      if (options.network !== 'testnet') throw new Error('--api public is the testnet\'s public API. For this network, give your own node\'s port or an https address.');
+      return (base = PUBLIC_API);
+    }
     let url;
     try { url = new URL(asked); } catch { throw new Error('--api takes a port (4310), an address (https://wallet.nostra.sh/api) or the word public.'); }
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOCAL_HOSTS.includes(url.hostname))) throw new Error('--api: use an https address. Plain http is only for a node on this computer.');
     return (base = asked.replace(/\/+$/, ''));
   }
   // Nothing chosen: the node on this computer when it answers and has caught up, else the public testnet API.
-  const here = 'http://127.0.0.1:4310/api';
+  const port = (Object.hasOwn(NETWORKS, options.network) && NETWORKS[options.network].api) || 4310; // each network's node has its own API port
+  const here = `http://127.0.0.1:${port}/api`;
   const local = await fetch(`${here}/status`, { signal: AbortSignal.timeout(1500) }).then(r => (r.ok ? r.json() : null), () => null);
   if (local && (local.synced !== false || options.network !== 'testnet')) return (base = here);
-  if (options.network !== 'testnet') throw new Error('No node answers on port 4310. Start one first (nostra node, or nostra mine), or choose another with --api.');
+  if (options.network !== 'testnet') throw new Error(`No node answers on port ${port}. Start one first (nostra node, or nostra mine), or choose another with --api.`);
   console.error(`${local ? `The node on this computer is still catching up (block ${local.height})` : 'No node on this computer'}, so this asks the public testnet API (wallet.nostra.sh). Your keys stay here.`);
   return (base = PUBLIC_API);
 }
@@ -227,8 +231,8 @@ async function nodeStatus(network = theNetwork()) {
 }
 
 // The fee from --fee, or the lowest a node takes for this many bytes.
-function chooseFee(size) {
-  const lowest = minFee(size);
+function chooseFee(size, network) {
+  const lowest = minFee(size, network);
   if (options.fee === undefined) return lowest;
   const fee = toUnits(options.fee);
   if (fee < lowest) throw new Error(`The fee must be at least ${money(lowest)} for ${size.toLocaleString('en-GB')} bytes.`);
@@ -502,7 +506,7 @@ const commands = {
     const amount = toUnits(amountWord ?? linked ?? '');
     const { name, file, wallet, network, account, expires } = await prepare();
     if (to === wallet.address) throw new Error("That's this wallet's own address.");
-    const fee = chooseFee(FORMS[account.keysStored ? 2 : 1].size);
+    const fee = chooseFee(FORMS[account.keysStored ? 2 : 1].size, network);
     const left = BigInt(account.spendable) - amount - fee;
     if (left < 0n) {
       const unlocking = BigInt(account.balance) - BigInt(account.spendable);
@@ -524,6 +528,8 @@ const commands = {
       ]));
       if (!await confirm(`\n  Send it? ${dim('[y/N]')} `)) return console.log('  Not sent.');
     }
+    const keyProblem = keyListProblem(wallet, network, account.generation);
+    if (keyProblem) throw new Error(keyProblem);
     const keys = await openWallet(file, account.generation, await passwordFor(name));
     // Once the chain keeps this account's keys, the payment leaves them out and is about 2 KB smaller.
     const from = account.keysStored ? wallet.address : undefined;
@@ -544,6 +550,7 @@ const commands = {
     if (seen.height) {
       return answer({ ...sent, status: 'confirmed', height: seen.height, time: seen.time, seconds: seen.seconds }, () => {
         console.log(`  ${green('✓')} In block ${bold(`#${seen.height.toLocaleString('en-GB')}`)} after ${seen.seconds} s.`);
+        if (network.settled) console.log(`  ${dim(`It counts as settled after ${network.settled} blocks, about ${Math.round(network.settled * network.blockSeconds / 60)} minutes.`)}`);
         if (link) console.log(`  ${dim('Explorer')}  ${link}`);
       });
     }
@@ -570,13 +577,14 @@ const commands = {
     const key = seen.kind === 'keyChange';
     answer({
       id, status: seen.height ? 'confirmed' : 'waiting', height: seen.height, confirmations: seen.confirmations, time: seen.time,
+      ...(network.settled && { settled: seen.confirmations >= network.settled, settledAt: network.settled }),
       kind: seen.kind, from: seen.from, to: seen.to, amount: plain(seen.amount), fee: plain(seen.fee), nonce: seen.nonce, ...(seen.generation !== undefined && { keyGeneration: seen.generation }),
       expires: checked.payment.expires || null, bytes: checked.payment.bytes.length,
       signatures: { 'ML-DSA-65': checked.lattice, 'SLH-DSA-SHA2-128s': checked.hash, keys: checked.keys },
       ...(link && { explorer: link }),
     }, () => console.log(walletPanel(key ? 'KEY CHANGE' : 'PAYMENT', [
       ['Status', seen.height
-        ? `${green('✓')} In block ${bold(`#${seen.height.toLocaleString('en-GB')}`)}  ${dim(many(seen.confirmations, 'confirmation'))}`
+        ? `${green('✓')} In block ${bold(`#${seen.height.toLocaleString('en-GB')}`)}  ${dim(many(seen.confirmations, 'confirmation') + (network.settled ? (seen.confirmations >= network.settled ? ', settled' : ` of the ${network.settled} that settle it`) : ''))}`
         : `${amber('Waiting for a block')}  ${dim(`the chain is at block ${status.height.toLocaleString('en-GB')}${checked.payment.expires ? `, and this is valid until block ${checked.payment.expires.toLocaleString('en-GB')}` : ''}`)}`],
       ...(key ? [['Account', who(seen.from)], ['New keys', `generation ${seen.generation ?? 0} to ${(seen.generation ?? 0) + 1}, for the same address`]] : [['Amount', bold(money(seen.amount))]]),
       ['Fee', money(seen.fee)],
@@ -667,9 +675,11 @@ const commands = {
   // New keys for the same address. Both current keys sign the change, and the old keys stop working once it's in a block.
   async 'change-keys'() {
     const { name, file, wallet, network, account, expires } = await prepare();
-    const fee = chooseFee(FORMS[account.keysStored ? 3 : 4].size);
+    const fee = chooseFee(FORMS[account.keysStored ? 3 : 4].size, network);
     if (account.keyChangeWaiting) throw new Error('A key change is already waiting. Wait for the next block.');
     const { generation } = account;
+    const keyProblem = keyListProblem(wallet, network, generation, true);
+    if (keyProblem) throw new Error(keyProblem);
     const password = await passwordFor(name);
     let keys, next;
     if (isVault(wallet)) {
