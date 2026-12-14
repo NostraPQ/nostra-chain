@@ -379,8 +379,9 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `faucet.js`, `faucet-thread.js` | Free testnet N |
 | `work.js` | Mining from a web page |
 | `limits.js` | How often a visitor can ask, without saving who they are |
-| `api.js`, `node.js`, `start.js`, `wallet.js`, `wallet-file.js`, `wallet-store.js`, `screen.js`, `watch.js`, `style.js` | The API, the node, the commands and the live screen |
-| `phrase.js`, `words.js`, `vault.js`, `qr.js` | The 24 backup words, the locked wallet file and the QR code, the same as the wallet app's |
+| `api.js`, `node.js`, `start.js`, `start-node.js`, `wallet.js`, `wallet-file.js`, `wallet-store.js`, `screen.js`, `watch.js`, `style.js` | The API, the node, the commands and the live screen |
+| `stats.js` | Numbers for the explorer: charts, search, account and miner lists |
+| `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, a single key generation's own encrypted backup, and the QR code, the same as the wallet app's |
 
 Run the tests with `npm test` in the top folder: 269 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
 
