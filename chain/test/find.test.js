@@ -37,6 +37,8 @@ function starter(t) {
 const same = (...nodes) => () => new Set(nodes.map(node => node.chain.tip.id)).size === 1;
 const at = port => `127.0.0.1:${port}`;
 const reached = node => [...node.peers.book].filter(([, entry]) => entry.good).map(([key]) => key).sort();
+// The nodes `node` is talking to, each counted once however many connections there are to it.
+const talksTo = node => new Set([...node.peers.connections].filter(peer => peer.ready).map(peer => peer.tail.toString('hex'))).size;
 // The nodes `node` dialled itself and is talking to.
 const dialled = node => [...node.peers.connections].filter(peer => peer.ready && peer.dialled !== undefined).length;
 
@@ -58,6 +60,14 @@ async function byHand(port, { level = 2 | 0x80 } = {}) {
   socket.write(encodeMessage(TYPES.hello, concat(fromHex(newChain().tip.id), fromNumber(0n, 32), Buffer.from('NST'), [level], [1, 2, 3, 4])));
   const of = type => got.filter(message => message.type === type);
   return { socket, got, of, send: (type, body) => socket.write(encodeMessage(type, body)) };
+}
+// Waits until `check` is true and stays true for 200 ms, five times as long as these nodes wait between two dials.
+async function lasting(check) {
+  let since = null;
+  await until(() => {
+    since = check() ? since ?? Date.now() : null;
+    return since !== null && Date.now() - since >= 200;
+  });
 }
 const isDropped = hand => until(() => hand.socket.closed || hand.socket.destroyed || hand.socket.readableEnded);
 
@@ -86,9 +96,11 @@ test('nodes that only knew the seed find each other, and stay a network when the
   const c = await start(4307, [4304]); // not open to others: it dials out only
   await until(same(seed, a, b, c));
   // Each has dialled the seed and found the open nodes through it. Nobody was given their addresses.
-  // Between a and b one connection is enough: whichever dialled second found it was already talking to that node.
-  await until(() => a.peers.count === 3 && b.peers.count === 3 && dialled(c) === 3);
-  assert.equal(dialled(a) + dialled(b), 3); // the seed twice, and one link between the two
+  // Between a and b one connection is enough: whichever dialled second found it was already talking to that node. When
+  // both dialled at the very same moment, neither was second. Then both connections may stay, which does no harm, or both
+  // may close, and the nodes dial again a little later. So this waits until the network is whole and stays so.
+  const whole = () => talksTo(a) === 3 && talksTo(b) === 3 && dialled(c) === 3 && [3, 4].includes(dialled(a) + dialled(b)); // the seed twice, and a link between the two, or one each
+  await lasting(whole);
   assert.deepEqual(reached(c), [at(4304), at(4305), at(4306)]);
   // The seed checked the two open nodes by dialling them once, and kept one connection to each.
   await until(() => reached(seed).length === 2);
@@ -100,7 +112,7 @@ test('nodes that only knew the seed find each other, and stay a network when the
   // The seed goes away. Before, each of these would now be alone.
   await seed.close();
   await until(() => [a, b, c].every(node => [...node.peers.connections].every(peer => peer.at !== at(4304))));
-  assert.ok(a.peers.count >= 2 && b.peers.count >= 2 && c.peers.count === 2, `${a.peers.count} ${b.peers.count} ${c.peers.count}`);
+  await lasting(() => talksTo(a) === 2 && talksTo(b) === 2 && talksTo(c) === 2);
   mine(c.chain);
   await until(same(a, b, c));
   mine(a.chain);
