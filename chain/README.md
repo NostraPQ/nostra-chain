@@ -201,6 +201,32 @@ node watch.js --api 4311      # another port
 address it mines to. `--frame 80` prints one screen, 80 columns wide, and stops. Colour follows the terminal
 (`NO_COLOR=1` turns it off).
 
+## Watch a node, and checkpoints
+
+`check.js` asks a node's API whether all is well, and prints what isn't:
+
+```bash
+node check.js                      # the testnet node on this computer
+node check.js --network rehearsal  # another network's node on this computer
+node check.js --url https://example.org/api   # a node somewhere else
+```
+
+It looks for: fewer peers than `--peers` (default 1), no block for `--late` minutes (default 30), the chain changing by `--depth` blocks or more (default 2), a branch with more work the node refuses to follow, a node that hasn't caught up, no answer, or a node on the wrong network. `--compare <url>` also checks that another node agrees on an old block. `--folder <path>` also checks the disk has `--disk` GB free (default 5). `--state <file>` remembers the last run, so each problem is reported once. It ends with exit code 1 if something is wrong, so a timer or alarm service can run it and pass the lines on. It changes nothing.
+
+To push a problem to a phone: set `NOSTRA_ALARM_URL` to a push service's address in the environment, so the topic is in no command and no log, and give the node a `--name`. `--push-test` sends one test push and stops.
+
+`checkpoint.js` proposes the next checkpoint for `rules.js`: a block well under the tip, read from two nodes that must agree on it. It changes nothing; the lines it prints go into `rules.js` by hand, and then every test runs again.
+
+```bash
+node checkpoint.js --url https://example.org/api --second http://127.0.0.1:4310/api
+```
+
+`--back 100` says how many blocks under the lower tip (at least 30); `--height 5000` names one height instead. Before a release, the other way round checks that the checkpoints already in `rules.js` are still recent enough:
+
+```bash
+node checkpoint.js --check --url http://127.0.0.1:4310/api
+```
+
 ## Run a faucet
 
 A faucet gives free testnet N to anyone who asks. It has its own wallet, filled by mining. The node asks for the wallet's password when it starts.
@@ -347,7 +373,9 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `queue.js` | Payments waiting for a block |
 | `miner.js`, `miner-thread.js` | Mining |
 | `peers.js` | Nodes talking to each other |
+| `link.js` | Protected, encrypted links between nodes |
 | `nodes.js`, `tries.js` | The seed node's count of nodes, and the count of refused tries |
+| `check.js`, `checkpoint.js` | The alarm's check on a node, and proposing or checking a checkpoint |
 | `faucet.js`, `faucet-thread.js` | Free testnet N |
 | `work.js` | Mining from a web page |
 | `limits.js` | How often a visitor can ask, without saving who they are |
