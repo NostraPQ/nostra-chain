@@ -3,6 +3,11 @@
 #
 # Once a day it checks the installer that is online. By hand (Actions, install, Run workflow) it can also check the code
 # in this repository on Windows, before a release.
+#
+# The Mac is one of GitHub's Intel Macs (macos-26-intel: macOS 26, as macos-latest). On 15 Dec 2026 GitHub had no arm64 Mac free
+# for four runs in a row, and a job that never gets a computer fails without running a step. The installer and the node are
+# the same on both kinds of Mac. If GitHub stops its Intel Macs, go back to macos-latest.
+# The last job, "report", says for each system whether it really failed or never got a computer from GitHub.
 name: install
 
 on:
@@ -32,22 +37,23 @@ env:
   WHAT: ${{ inputs.what || 'installer' }}
   NETWORK: ${{ inputs.network || 'mainnet' }}
   VERSION: ${{ inputs.version }}
-  RELEASE: https://github.com/NostraPQ/nostra-chain/releases/download/v1.0.0 # for installer-from-github
+  RELEASE: https://github.com/NostraPQ/nostra-chain/releases/download/v1.0.1 # for installer-from-github
   NOSTRA_PASSWORD: a throwaway password for this check # the wallet made here is thrown away with the computer
 
 jobs:
   install:
     name: ${{ inputs.what || 'installer' }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 15 || 10 }} # once it has a computer; the wait for one isn't counted
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.what == 'code' && '["windows-latest"]' || '["windows-latest", "macos-latest", "ubuntu-latest"]') }}
+        os: ${{ fromJSON(inputs.what == 'code' && '["windows-latest"]' || '["windows-latest", "macos-26-intel", "ubuntu-latest"]') }}
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
+          package-manager-cache: false # nothing to cache: it installs Nostra, not this repository's packages
 
       # If this fails, the computer never reached us: the steps after it then say nothing about Nostra.
       - name: This computer reaches nostra.sh
@@ -77,7 +83,7 @@ jobs:
       - name: Keep the files as they are (Git on Windows changes line endings)
         if: inputs.what == 'code'
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: inputs.what == 'code'
 
       # --- The installer, as on the website ---
@@ -203,3 +209,49 @@ jobs:
         run: node --test --test-concurrency=1 chain/test/cli.test.js chain/test/wallet.test.js chain/test/wallet-names.test.js chain/test/store.test.js
         env:
           NOSTRA_PASSWORD: '' # the tests bring their own
+
+  # A job that never got a computer from GitHub fails without a single step. This says which failures are ours.
+  report:
+    name: report
+    needs: install
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # to list this run's jobs
+    steps:
+      - name: Which systems failed, and why
+        shell: node {0}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          (async () => {
+            const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_TOKEN, GITHUB_STEP_SUMMARY } = process.env;
+            const url = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`;
+            const answer = await fetch(url, { headers: { authorization: `Bearer ${GITHUB_TOKEN}`, accept: 'application/vnd.github+json' } });
+            if (!answer.ok) return console.log(`::warning title=No report::GitHub didn't list this run's jobs (${answer.status}). Look at each job.`);
+            const rows = ['| System | Result |', '|---|---|'];
+            for (const job of (await answer.json()).jobs.filter(job => job.name !== 'report')) {
+              const failed = (job.steps ?? []).find(step => step.conclusion === 'failure');
+              let words;
+              if (job.conclusion === 'success') words = 'passed';
+              else if (job.conclusion === 'skipped') words = 'not run';
+              else if (!job.steps?.length || !job.runner_name) {
+                words = 'never started: GitHub had no free computer for it. Not a fault of the installer. Run it again: Re-run failed jobs.';
+                console.log(`::warning title=${job.name}::${words}`);
+              } else if (failed?.name === 'This computer reaches nostra.sh') {
+                words = "GitHub's computer got no connection to nostra.sh: the network between GitHub and our server, not the installer.";
+                console.log(`::warning title=${job.name}::${words}`);
+              } else if (job.conclusion === 'cancelled' || job.conclusion === 'timed_out') {
+                const at = job.steps.find(step => step.conclusion !== 'success' && step.conclusion !== 'skipped')?.name ?? 'the end';
+                words = `STOPPED at "${at}" (${job.conclusion}): over its time limit, or cancelled by hand.`;
+                console.log(`::error title=${job.name}::${words}`);
+              } else {
+                words = `FAILED at "${failed?.name ?? job.conclusion}". This is about Nostra: the installer, the node or the network.`;
+                console.log(`::error title=${job.name}::${words}`);
+              }
+              rows.push(`| ${job.name} | ${words} |`);
+            }
+            require('node:fs').appendFileSync(GITHUB_STEP_SUMMARY, `${rows.join('\n')}\n`);
+            console.log(rows.join('\n'));
+          })();
