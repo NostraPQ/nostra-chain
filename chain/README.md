@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-Version 1.0.0 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
+Version 1.0.1 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
 
 ## Mine
 
@@ -11,6 +11,8 @@ On a Mac or Linux, install it with one line. It checks for Node.js 22 or later, 
 ```bash
 curl -fsSL https://nostra.sh/install.sh | sh
 ```
+
+A bare Linux system may have no curl. On Debian or Ubuntu, add it first: `sudo apt install curl ca-certificates`.
 
 On Windows, in PowerShell (no admin rights needed):
 
@@ -109,7 +111,7 @@ nostra node --reward 0x<your address>
 
 Anyone can see the address and its time, on the explorer and at `GET /api/nodes` of the seed node. Where your node is can't be seen there: the count keeps no IP address. Leave `--reward` out and your node announces nothing. Nodes older than 0.3.4 can't announce an address. On the mainnet the chain pays for blocks and for nothing else: a node that doesn't mine gets no reward from the chain, and `--reward` only announces an address.
 
-A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. Releases also carry checkpoints. For the testnet these are the ids of the blocks at heights 500, 1,000, 1,500, 2,000, 2,300, 3,110 and 3,350. The mainnet has none in 1.0.0, and every later release adds one. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
+A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. Releases also carry checkpoints. For the testnet these are the ids of the blocks at heights 500, 1,000, 1,500, 2,000, 2,300, 3,110 and 3,350. The mainnet has one since 1.0.1, at block 170, and every later release adds one. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
 
 Without the installer, from this folder, the same is `node start.js --mine <address>` and `node wallet.js new`.
 
@@ -391,11 +393,11 @@ Every payment and every block starts with a version number. Blocks are on 1, pay
 
 ## Limits
 
-- With few miners, someone could rent enough computers to rewrite recent blocks. Blocks up to the newest checkpoint are safe from that; newer ones are not. The mainnet has no checkpoint until the first release after 1.0.0.
-- Links between two nodes that both run 1.0.0 are encrypted (X25519 and ML-KEM-768 together). Links to older nodes are not. A node that breaks a rule is banned for a day.
-- Two public nodes that dial each other at the same moment can both drop their connection, and try again ten minutes later. Until then they reach each other through other nodes. The fix comes with 1.0.1.
+- With few miners, someone could rent enough computers to rewrite recent blocks. Blocks up to the newest checkpoint are safe from that; newer ones are not. The mainnet's newest checkpoint is block 170, and only nodes on 1.0.1 or later have it.
+- Links between two nodes that both run 1.0.0 or later are encrypted (X25519 and ML-KEM-768 together). Links to older nodes are not. A node that breaks a rule is banned for a day.
+- Two public nodes that dial each other at the same moment can both drop their connection, and try again ten minutes later. Until then they reach each other through other nodes. The fix comes with 1.0.2.
 - A serious break of SHA-256 would hurt this blockchain, like most others.
-- If most miners leave at once, blocks are slow for some hours until the difficulty adjusts. The chain doesn't stop: a block that comes 20 minutes or more after the one before it needs half the work, and half again for every 10 minutes more.
+- If most miners leave at once, a block that comes 20 minutes or more after the last one needs half the work, and half again for every 10 minutes more. So the chain keeps moving while the difficulty catches up.
 - A node keeps every balance and payment record in memory, and reads all its blocks again when it starts.
 - A block on a losing branch waits in memory, not on disk, until its branch wins.
 - Payments waiting for a block are lost if every node that has them stops.

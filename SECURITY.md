@@ -5,28 +5,34 @@ https://github.com/NostraPQ/nostra-chain/security/advisories/new (a GitHub accou
 
 ## Bug bounty
 
-Rewards are paid in N on the Nostra mainnet, from a pool of 1,000,000 N in all.
+Find a flaw in Nostra and report it privately. Rewards are paid in $NOSTRA from the team's reward pool. A critical bug
+earns up to 500,000 $NOSTRA. The same terms are on https://nostra.sh/bounty.
 
 | Severity | Up to | For example |
 |---|---|---|
-| Critical | 500,000 N | Moving coins you don't own, making coins outside the rules, or getting past the two-signature rule |
-| High | 100,000 N | Splitting the network, stopping most nodes, or rewriting settled blocks far more cheaply than the rules allow |
-| Medium | 25,000 N | Crashing nodes from outside, or making the wallet show or sign something it shouldn't |
-| Low | 5,000 N | A smaller fault that puts no coins at risk |
+| Critical | 500,000 $NOSTRA | Lets someone move coins they don't own, make coins outside the rules, or get past the two-signature rule |
+| High | 100,000 $NOSTRA | Lets someone split the network, stop most nodes, or rewrite settled blocks far more cheaply than the rules allow |
+| Medium | 25,000 $NOSTRA | Crashes nodes from outside, or makes the wallet show or sign something it shouldn't |
+| Low | 10,000 $NOSTRA | A smaller fault that puts no coins at risk |
 
-- **Paid from the team miners.** The pool is paid from what the team's miners earn on the mainnet, so a large reward
-  can be paid in parts as they earn it.
-- **The first valid report wins.** If two people find the same bug, the first valid report gets the reward.
+The amount is decided per report: how much the flaw puts at risk, and how clear the steps are. The team's decision is final.
+
+- **From the reward pool.** Rewards are paid in $NOSTRA on Robinhood Chain. They come from the 5,000,000 $NOSTRA the
+  team set aside for rewards, bounties and prizes, held in its two [public wallets](https://nostra.sh/coin). 1,000,000 of
+  it is kept for this bounty.
+- **The first valid report wins.** If two people find the same bug, the first valid report gets the reward. One bug earns
+  one reward, here or in [Season 1](https://nostra.sh/season).
 - **Nothing already known.** No reward for a bug we already know about, or one that is already public.
 - **Private, never public.** A bug shown in public first, in an issue, a post or a group, gets no reward.
-- **Test on your own.** Use the testnet or a node of your own, never other people's coins or nodes, and keep the bug
-  private until a fix is out.
+- **Test on your own.** Use the testnet or a node of your own, never other people's coins or nodes.
+- **Take only what shows the bug.** Don't move, keep or spend coins that aren't yours, and don't look at other people's data.
+- **Keep it private until it's fixed.** Tell nobody else about the bug before a fix is out.
 
 ## What to send
 
 - What you found, and the steps that show it.
 - The version, from `nostra version`.
-- Your reward address: a mainnet address, starting 0x, from your own wallet.
+- Your reward address: an address on Robinhood Chain, from your own wallet. The $NOSTRA is paid there.
 
 We reply to every report. We never ask for your 24 words or your keys.
 
@@ -35,7 +41,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet release, 1.0.0. Where the testnet code (0.3.4) differs, it says so.
+This part describes the mainnet releases, 1.0.0 and 1.0.1. Where the testnet code (0.3.4) differs, it says so.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
 in `docs/protocol.md` to make a review easy.
@@ -62,9 +68,9 @@ Protected:
 
 Not protected yet:
 
-- Release 1.0.0 has no checkpoint for the mainnet, because it was made before the first block. Until the first release that adds
-  one, a node that has just started, or was cut off from every other node, follows the chain with the most work until
-  it has caught up.
+- The mainnet's first checkpoint is block 170, in 1.0.1. For blocks after it, and for every block on a node that still runs 1.0.0,
+  a node that has just started, or was cut off from every other node, follows the chain with the most work until it
+  has caught up.
 - A protected link checks the other node's key only when you give it, with `--peer host:port#<node key>`. Without it,
   someone between two nodes who sets up a link with each of them can read what passes, though they can't change a
   payment or block without breaking its signatures or work.
@@ -72,4 +78,4 @@ Not protected yet:
   version. `--links require` talks over protected links only.
 - The lowest fee is a node rule, not yet a block rule.
 - Two public nodes that dial each other at the same moment can both drop their connection, and try again ten minutes
-  later. Until then they reach each other through other nodes. The fix comes with 1.0.1.
+  later. Until then they reach each other through other nodes. The fix comes with 1.0.2.

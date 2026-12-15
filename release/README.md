@@ -1,8 +1,8 @@
-# Nostra 1.0.0
+# Nostra 1.0.1
 
 Nostra's own proof-of-work blockchain: blocks of up to 4 MB every 60 seconds, scrypt mining, and two post-quantum
-signatures (ML-DSA-65 and SLH-DSA-SHA2-128s) on every payment. This release runs the mainnet, which starts at
-2026-12-14T14:38:05Z.
+signatures (ML-DSA-65 and SLH-DSA-SHA2-128s) on every payment. This release runs the mainnet, which started at
+2026-12-14T14:38:05Z. It carries a checkpoint: a node of this version never leaves the chain up to that block.
 
 | Command | What it does |
 |---|---|

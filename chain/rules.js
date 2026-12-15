@@ -196,13 +196,15 @@ NETWORKS.rehearsal = mainnetLike('Nostra mainnet rehearsal', 'nostra-rehearsal-1
 // Until then no node can run on it, and no wallet can sign for it. The seeds are several, on separate servers.
 const MAINNET_START = Date.UTC(2026, 11, 14, 14, 38, 5) / 1000; // 2026-12-14T14:38:05Z
 export const MAINNET_SEEDS = ['seed1.nostra.sh:4200', 'seed2.nostra.sh:4200', 'seed3.nostra.sh:4200'];
-// A chain that hasn't started has no block to agree on, so these are empty at the start. Every release after that
+// 1.0.0 was made before the first block, so it had none of these. Every release after it
 // adds a checkpoint and sets the lowest work to the chain's work at it: `node checkpoint.js` proposes both from two
 // nodes, and `node checkpoint.js --check` refuses a release whose newest one is more than two weeks of blocks old.
 // With them, a new node that is shown a made-up chain (through a wrong name server, say) never counts it as caught
 // up, and moves to the real chain as soon as it meets one node that has it.
-export const MAINNET_CHECKPOINTS = {};
-export const MAINNET_MIN_WORK = 0n;
+export const MAINNET_CHECKPOINTS = {
+  170: '045ae616e557c3f266f6b72080a67b183dad64844a6bcb06fd9fca72adf3f837',
+};
+export const MAINNET_MIN_WORK = 37_000_107n; // the chain's work at block 170
 if (MAINNET_START) NETWORKS.mainnet = mainnetLike('Nostra', 'nostra-mainnet-1', MAINNET_START, { seeds: MAINNET_SEEDS, checkpoints: MAINNET_CHECKPOINTS, minWork: MAINNET_MIN_WORK, test: false, coin: 'N' });
 
 for (const network of Object.values(NETWORKS)) network.genesis = genesisFor(network);

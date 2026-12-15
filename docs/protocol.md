@@ -1,4 +1,4 @@
-# Nostra protocol (version 1, release 1.0.0)
+# Nostra protocol (version 1, release 1.0.1)
 
 The consensus rules of the Nostra chain, as built in `chain/`. Every node must follow these exactly; a node that
 follows different rules is on a different chain. Where this text and the code disagree, the code (`chain/rules.js`,
@@ -202,8 +202,8 @@ limit is a node rule, so it isn't part of the genesis id.
 **Checkpoints.** A release may carry checkpoints for a network: a height and the id of the block the network has
 there, with `minWork`, the chain's total work at the newest one. A node refuses a header at a checkpoint height with
 another id, and never moves to a branch that forks below its newest checkpoint that it has, caught up or not. A chain
-with less than `minWork` never counts as caught up. The mainnet has none in 1.0.0, because that release
-was made before the first block; each later release adds one (`chain/checkpoint.js` proposes it from two nodes and refuses a release whose newest checkpoint
+with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1. 1.0.0
+was made before the first block and has none; each later release adds one (`chain/checkpoint.js` proposes it from two nodes and refuses a release whose newest checkpoint
 is more than two weeks of blocks old). The testnet's are in `rules.js` (`TESTNET_CHECKPOINTS`, heights 500 to 3,350).
 Checkpoints are a node rule too: they aren't part of the genesis id, and a block is never valid because of one.
 
@@ -314,7 +314,7 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   behind one shared address still get in). One connection to each other node is enough: when a node dials one it
   found by itself and is already connected to it, it closes the extra one. Two nodes that were each told to dial the other
   (the seeds) keep both. Two that dial each other at the same moment may keep both, or drop both and try again ten
-  minutes later; the fix for that comes with 1.0.1.
+  minutes later; the fix for that comes with 1.0.2.
   Addresses given with `--reserve` (and the IP addresses given with `--peer`) always get in and are never pushed out.
   When every place is taken, a newcomer pushes out the incoming node that has gone longest without sending anything
   useful (a new header, block or payment; tip announcements don't count), if that is more than 60 seconds. When more

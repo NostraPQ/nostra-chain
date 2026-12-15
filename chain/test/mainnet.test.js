@@ -319,10 +319,16 @@ test('a node on mainnet rules refuses a block dated too far back, and takes the 
 });
 
 test('a release with a checkpoint and a lowest work keeps a new mainnet node off a made-up chain', () => {
-  // Mainnet has no blocks yet, so its own lists are empty. They are in the code, ready for the first release after
-  // the start, and they are not part of the first block: a later version adds to them without making a new network.
-  assert.deepEqual(MAINNET_CHECKPOINTS, {});
-  assert.equal(MAINNET_MIN_WORK, 0n);
+  // Mainnet has had a checkpoint since 1.0.1. The checkpoints are not part of the first block: a later version adds to
+  // them without making a new network, and nodes with and without them stay on the same one.
+  const heights = Object.keys(MAINNET_CHECKPOINTS).map(Number);
+  assert.ok(heights.length >= 1);
+  for (const height of heights) assert.match(MAINNET_CHECKPOINTS[height], /^[0-9a-f]{64}$/);
+  assert.ok(MAINNET_MIN_WORK > 2048n * BigInt(Math.max(...heights)), 'no block has less work than the easiest one');
+  const start = Date.UTC(2026, 11, 14, 14, 38, 5) / 1000;
+  for (const extra of [{}, { checkpoints: MAINNET_CHECKPOINTS, minWork: MAINNET_MIN_WORK }]) {
+    assert.equal(mainnetLike('Nostra', 'nostra-mainnet-1', start, extra).genesis, 'cb1732f5204bf3b933d01f6a96f822279ccd11bceceb9ca20cd7baae2af72967');
+  }
   const make = extra => mainnetLike('Mainnet rules, for a test', 'nostra-mainnet-test-release', NETWORKS.instant.startTime, { startWork: 1n, ...extra });
   const real = newChain({ network: make() });
   mineMany(real, 20);

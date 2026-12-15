@@ -13,7 +13,7 @@ nostra mine                                      # mine N to it
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-Version 1.0.0. Node.js 22 or later, nothing else.
+Version 1.0.1. Node.js 22 or later, nothing else.
 
 **Real coins.** On the mainnet, N are real coins, and a payment can't be undone. Write down your 24 words and keep
 them offline: nobody can bring a wallet back without them, and nobody from Nostra will ever ask for them. The code
@@ -39,10 +39,10 @@ The mainnet runs the same program as the testnet, with the mainnet's rules:
 - **Steadier block times.** The difficulty follows the last 60 blocks, and a long wait counts for up to 20 block
   times, so the chain gets back to pace faster when a big miner leaves. A block dated too far behind is refused.
 - **Safer against a fake chain.** Releases carry checkpoints: blocks every node agrees on and never leaves.
-  The testnet has seven. The mainnet has none in 1.0.0, and every later release adds one.
+  The testnet has seven. The mainnet has one since 1.0.1, at block 170, and every later release adds one.
   A node refuses a far-away branch before spending any mining checks on it, and a node that keeps sending one is
   banned for a day. Block data is only fetched for a branch whose headers already show more work.
-- **Encrypted links between nodes.** Nodes that both run 1.0.0 talk over a protected link: keys agreed with X25519
+- **Encrypted links between nodes.** Nodes that both run 1.0.0 or later talk over a protected link: keys agreed with X25519
   and ML-KEM-768 together, every message sealed with ChaCha20-Poly1305, and each node proving its node key with an
   ML-DSA-65 signature. Older nodes still connect, over a plain link. Blocks and payments are checked the same way
   either way.
@@ -116,6 +116,8 @@ Linux:
 curl -fsSL https://nostra.sh/install.sh | sh
 ```
 
+A bare Linux system may have no curl. On Debian or Ubuntu, add it first: `sudo apt install curl ca-certificates`.
+
 On Windows, in PowerShell (no admin rights needed):
 
 ```powershell
@@ -177,7 +179,7 @@ your node only connects out. A public node takes up to 64 nodes connecting in; `
 server, the guide at [docs.nostra.sh](https://docs.nostra.sh) shows how to keep it running with systemd. A node needs
 the disk for the chain: `node chain/check.js` warns when less than 5 GB is free.
 
-Links to other 1.0.0 nodes are encrypted by default. `--links require` takes encrypted links only, `--links off`
+Links to other nodes on 1.0.0 or later are encrypted by default. `--links require` takes encrypted links only, `--links off`
 none.
 
 Add `--reward 0x<your address>` and your node announces that address. The chain pays for blocks and for nothing else:
@@ -233,8 +235,8 @@ to 4400 on `127.0.0.1`, so stop a local node first.
   paths changed. See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - `docs/protocol.md`: the consensus rules.
-- `SHA256SUMS-mainnet`: the sums of the 1.0.0 release archives.
-- `release/build.py`: builds those archives again from this repository.
+- `SHA256SUMS-mainnet`: the sums of the release archives, 1.0.1 and 1.0.0.
+- `release/build.py`: builds this version's archives again from this repository.
 
 ## Licence
 
