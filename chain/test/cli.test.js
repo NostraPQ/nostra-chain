@@ -77,6 +77,7 @@ test('the words follow the network: testnet, rehearsal and mainnet each say what
   assert.match(test, /--reward <0x\.\.\.>/);
   const main = help(MAIN, 'mainnet');
   assert.match(main, /for the Nostra mainnet\./);
+  assert.match(main, /nostra update           update to the newest release \(--check: only say if\n/); // from 1.2.1
   assert.match(main, /mine N to an address/);
   assert.match(main, /open port 4200\)/);
   assert.match(main, /default 4210\)/);
