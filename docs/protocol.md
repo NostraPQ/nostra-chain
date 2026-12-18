@@ -265,7 +265,7 @@ On the mainnet the miner of a block in the first era is paid 89.18378994 N (8,91
 burned. Each era halves both. The schedule adds up to 500 million N: 375 million to miners, 125 million burned. There
 is no tail, so once the halved amount reaches 0 units, blocks pay fees only.
 
-**Reserve.** The mainnet sets aside 500,000,000 N at its first block for the one-way swap from $NOSTRA (2 $NOSTRA for
+**Reserve.** The mainnet sets aside 500,000,000 N at its first block for the bridge's way in from $NOSTRA (2 $NOSTRA for
 1 N). It is a number in the rules and part of the genesis id: it has no address and no keys, so no payment can move it.
 From release 1.1.0 the bridge rule below pays out of it, on the mainnet from block 7,369 (release 1.2.0). Nothing else does.
 
@@ -277,7 +277,7 @@ All fees go to the miner. No part of a fee is burned: the burn applies to the sc
 
 ### The bridge rule (from release 1.1.0)
 
-The rule that pays out of the reserve for the one-way swap: a holder locks $NOSTRA in the bridge's vault on Robinhood
+The rule that pays the bridge's way in out of the reserve: a holder locks $NOSTRA in the bridge's vault on Robinhood
 Chain, and the mainnet pays 1 N for every 2 $NOSTRA to the address the lock names. A network has it only if its rules
 carry a `bridge` section: 8 signers, each with an ML-DSA-65 key and an SLH-DSA key, the source (Robinhood Chain's id,
 4663, and the vault's address), and `from`, the first height where it applies. On the mainnet `from` is block
