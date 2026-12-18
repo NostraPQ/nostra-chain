@@ -39,7 +39,7 @@ test('the API answers everything the explorer and wallet app need', async t => {
   const work = String(chain.tip.work);
   assert.deepEqual(status, {
     sync: { work, best: work }, // with no peers, the best known is this node's own chain
-    network: network.name, genesis: network.genesis, height: 21, tip: chain.tip.id, difficulty: '1', peers: 0, links: { mode: 'prefer', protected: 0, plain: 0 }, known: 0, nodeKey: node(chain).peers.key.id, synced: false, miningPaused: false, loading: false, mining: null, waiting: 0, refusedTries: 0, relayed: { in: 0, out: 0 }, public: false, veil: false, minFee: '132100', feePerKB: '10000',
+    network: network.name, genesis: network.genesis, height: 21, tip: chain.tip.id, difficulty: '1', peers: 0, links: { mode: 'prefer', protected: 0, plain: 0 }, known: 0, nodeKey: node(chain).peers.key.id, synced: false, miningPaused: false, loading: false, mining: null, waiting: 0, refusedTries: 0, relayed: { in: 0, out: 0 }, public: false, veil: false, minFee: '132100', feePerKB: '10000', tagged: { last: 21, count: 0 },
     features: { keyChange: true, keysOnce: true },
   });
 

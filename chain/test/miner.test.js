@@ -5,7 +5,9 @@ import { Chain } from '../chain.js';
 import { Miner } from '../miner.js';
 import { randomxFrom } from '../rules.js';
 import { Queue } from '../queue.js';
-import { memoryStore, network, newChain, person, until } from './helpers.js';
+import { memoryStore, mineMany, network, newChain, person, until } from './helpers.js';
+import { HEADER_SIZE, MINER_TAG, minerTagged } from '../block.js';
+import { fromNumber } from '../bytes.js';
 
 test('the miner finds blocks in its own thread and stops when asked', async () => {
   const chain = newChain();
@@ -17,6 +19,21 @@ test('the miner finds blocks in its own thread and stops when asked', async () =
   assert.equal(chain.tip.miner, person('ana').address);
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(chain.tip.height, height);
+  // From 1.2.0 every block this miner finds carries its tag in the nonce (not a rule: any nonce is valid).
+  for (let h = 1; h <= height; h++) assert.ok(minerTagged(chain.best[h].header), `block ${h}`);
+});
+
+test('1.2.0: the tag is bits 40-55 of the nonce; other nonces are not tagged, and the chain takes blocks either way', () => {
+  const chain = newChain();
+  const header = nonce => { const h = new Uint8Array(HEADER_SIZE); h.set(fromNumber(nonce, 8), HEADER_SIZE - 8); return h; };
+  assert.equal(MINER_TAG, 0x4e12);
+  assert.ok(minerTagged(header((3n << 56n) | (0x4e12n << 40n) | 0xff_ffff_ffffn)));
+  assert.ok(!minerTagged(header(0x4e12n)));
+  assert.ok(!minerTagged(header((0x4e13n << 40n))));
+  assert.ok(!minerTagged(new Uint8Array(10)));
+  mineMany(chain, 2); // the helpers' nonces start at 0: untagged, and taken as before
+  assert.equal(chain.tip.height, 2);
+  assert.ok(!minerTagged(chain.tip.header));
 });
 
 // "Best try": each thread reports its closest try whenever it gets closer, from the first try on, and every near-miss (a

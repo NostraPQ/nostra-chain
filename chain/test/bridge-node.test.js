@@ -260,3 +260,41 @@ test('N07 a voided batch re-sent after the resume is refused by the queue and in
   mineMany(chain, 3);
   assert.equal(balance(chain, who('alice')), 500n * N);
 });
+
+test('N08 (1.2.0) a bridge that starts paused: no release goes in a block until the opening resume, which sets the first lock; a reorg undoes it', async () => {
+  const late = testNetwork(testBridge({ from: 3, wait: 3, startPaused: true, firstLock: 10n }));
+  const chain = new Chain({ network: late, store: memoryStore() });
+  const queue = new Queue(chain);
+  chain.onChange = ({ returned }) => queue.refresh(returned);
+  mineMany(chain, 4);
+  assert.deepEqual([chain.bridge.paused, chain.bridge.next], [true, 10n]);
+  // While paused, the queue refuses a release, and a block holding one is invalid.
+  const early = await release(late, 10, two);
+  assert.throws(() => queue.add(early), error => error instanceof Refused && /paused/.test(error.message));
+  assert.throws(() => mine(chain, { payments: [early] }), error => error instanceof Refused && /paused/.test(error.message));
+  assert.equal(chain.tip.height, 4);
+  const fork = chain.tip;
+  // The opening resume, signed by 5 of the 7 test signers, starts releases at lock 12.
+  queue.add(await control(late, RESUME, 0, { voidFrom: 12n }));
+  mine(chain, { payments: queue.pick().map(item => item.bytes) });
+  assert.deepEqual([chain.bridge.paused, chain.bridge.next, chain.bridge.credited, chain.bridge.controls], [false, 12n, 12n, 1]);
+  queue.add(await release(late, 12, two, { epoch: 1 }));
+  mine(chain, { payments: queue.pick().map(item => item.bytes) });
+  mineMany(chain, 3);
+  assert.equal(balance(chain, who('alice')), 500n * N);
+  assert.equal(chain.bridge.credited, 14n);
+  // A longer branch from before the opening undoes the payout, the release and the opening itself.
+  let parent = fork;
+  for (let i = 0; i < 7; i++) parent = chain.add(makeBlock(chain, { parent, miner: person('other').address }));
+  assert.equal(chain.tip, parent);
+  assert.deepEqual([chain.bridge.paused, chain.bridge.next, chain.bridge.credited, chain.bridge.controls], [true, 10n, 10n, 0]);
+  assert.equal(balance(chain, who('alice')), 0n);
+  // The opening resume and the release go back to the queue, in that order, and fit in one block on the new branch.
+  const back = queue.pick().map(item => item.bytes);
+  assert.equal(back.length, 2);
+  mine(chain, { payments: back });
+  assert.deepEqual([chain.bridge.paused, chain.bridge.next, chain.bridge.controls], [false, 14n, 1]);
+  mineMany(chain, 3);
+  assert.equal(balance(chain, who('alice')), 500n * N, 'paid once, on the new branch');
+  assert.equal(chain.bridge.claimed, 550n * N);
+});

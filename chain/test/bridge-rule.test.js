@@ -523,3 +523,95 @@ describe("mainnet's signer set: 8 keys, 6 of 8", () => {
     assert.equal(state.paused, true);
   });
 });
+
+describe('1.2.0: a bridge that starts paused, from a first lock', () => {
+  const paused = testNetwork(testBridge({ startPaused: true, firstLock: 40n }));
+  const start = () => at(initialState(paused.bridge), 5, paused);
+
+  test('R28 it starts paused at the first lock: nothing is released or paid, and a pause first is refused', () => {
+    const state = start();
+    assert.equal(state.paused, true);
+    assert.equal(state.next, 40n);
+    assert.equal(state.credited, 40n);
+    assert.throws(() => applyRelease(state, unsigned(paused, 40, two), 5, paused, { verify: yes }), refusedAs('stale', /paused/));
+    assert.throws(() => applyControl(state, unsignedControl(paused, PAUSE, 0), 5, paused, { verify: yes }), refusedAs('stale', /already paused/));
+    assert.deepEqual(startBlock(state, 500, paused.bridge).credits, []);
+    // Before `from` (H2), any bridge item is refused, the opening resume too.
+    const later = testNetwork(testBridge({ from: 100, startPaused: true, firstLock: 40n }));
+    assert.throws(() => applyControl(initialState(later.bridge), unsignedControl(later, RESUME, 0, 40n), 99, later, { verify: yes }), refusedAs('cheat', /not on yet/));
+    assert.throws(() => applyRelease(initialState(later.bridge), unsigned(later, 40, two), 99, later, { verify: yes }), refusedAs('cheat', /not on yet/));
+    applyControl(initialState(later.bridge), unsignedControl(later, RESUME, 0, 40n), 100, later, { verify: yes });
+    // Without the two settings, the start of 1.1.0: open, from lock 0.
+    assert.deepEqual([initialState(bridge).paused, initialState(bridge).next], [false, 0n]);
+    assert.deepEqual(initialState(), initialState(bridge));
+    assert.throws(() => testBridge({ startPaused: 'yes' }), /startPaused/);
+    assert.throws(() => testBridge({ firstLock: -1n }), /firstLock/);
+    assert.throws(() => testBridge({ firstLock: 3 }), /firstLock/);
+  });
+
+  test('R29 the opening resume sets where releases start: at the first lock or later, never below', () => {
+    const state = start();
+    assert.throws(() => applyControl(state, unsignedControl(paused, RESUME, 0, 39n), 6, paused, { verify: yes }), refusedAs('stale', /lock 40 or later/));
+    const atFirst = applyControl(state, unsignedControl(paused, RESUME, 0, 40n), 6, paused, { verify: yes });
+    assert.deepEqual([atFirst.paused, atFirst.next, atFirst.credited, atFirst.controls, atFirst.voided], [false, 40n, 40n, 1, 0n]);
+    const later = applyControl(state, unsignedControl(paused, RESUME, 0, 57n), 6, paused, { verify: yes });
+    assert.deepEqual([later.next, later.credited], [57n, 57n]);
+    // Releases then go in lock order from there, and are paid after the wait.
+    assert.throws(() => applyRelease(at(later, 7, paused), unsigned(paused, 40, two, 1), 7, paused, { verify: yes }), refusedAs('stale', /next lock to release is 57/));
+    assert.throws(() => applyRelease(at(later, 7, paused), unsigned(paused, 58, two, 1), 7, paused, { verify: yes }), refusedAs('stale', /next lock to release is 57/));
+    const released = applyRelease(at(later, 7, paused), unsigned(paused, 57, two, 1), 7, paused, { verify: yes });
+    assert.equal(released.next, 59n);
+    const paid = startBlock(released, 37, paused.bridge);
+    assert.deepEqual(paid.credits.map(c => c.lock), [57n, 58n]);
+    assert.equal(paid.state.credited, 59n);
+    reserveHolds(paid.state, paused);
+  });
+
+  test('R30 after the opening, pauses and resumes are as in 1.1.0: a resume only voids pending locks', () => {
+    let state = applyControl(start(), unsignedControl(paused, RESUME, 0, 50n), 6, paused, { verify: yes });
+    state = applyRelease(at(state, 7, paused), unsigned(paused, 50, two, 1), 7, paused, { verify: yes });
+    state = applyControl(state, unsignedControl(paused, PAUSE, 1), 8, paused, { verify: yes });
+    assert.throws(() => applyControl(state, unsignedControl(paused, RESUME, 2, 53n), 9, paused, { verify: yes }), refusedAs('stale', /only void pending/));
+    assert.throws(() => applyControl(state, unsignedControl(paused, RESUME, 2, 49n), 9, paused, { verify: yes }), refusedAs('stale', /only void pending/));
+    state = applyControl(state, unsignedControl(paused, RESUME, 2, 51n), 9, paused, { verify: yes });
+    assert.deepEqual([state.next, state.voided, state.controls], [51n, 50n * N, 3]);
+    // On a bridge that started open (1.1.0), control 0 can't be a resume, and a later one can't skip locks.
+    const open = at(initialState(bridge), 5);
+    assert.throws(() => applyControl(open, unsignedControl(net, RESUME, 0, 9n), 5, net, { verify: yes }), refusedAs('stale', /not paused/));
+    const pausedOpen = applyControl(open, unsignedControl(net, PAUSE, 0), 5, net, { verify: yes });
+    assert.throws(() => applyControl(pausedOpen, unsignedControl(net, RESUME, 1, 9n), 6, net, { verify: yes }), refusedAs('stale', /only void pending/));
+  });
+
+  test('R31 the opening resume needs real signatures of the resume threshold, signed for this network', async () => {
+    const resume = decode(await control(paused, RESUME, 0, { voidFrom: 44n }), paused);
+    assert.ok(signaturesValid(resume, paused.bridge));
+    const state = applyControl(start(), resume, 6, paused);
+    assert.deepEqual([state.paused, state.next], [false, 44n]);
+    // Signed for the same set on another vault (as 1.1.0's vault v1): refused.
+    const elsewhere = testNetwork(testBridge({ startPaused: true, firstLock: 40n, source: { chainId: 46630n, vault: '0x2222222222222222222222222222222222222222' } }));
+    const wrong = decode(await control(elsewhere, RESUME, 0, { voidFrom: 44n }), paused);
+    assert.throws(() => applyControl(start(), wrong, 6, paused), refusedAs('cheat', /signatures/));
+    // A release signed for the other vault: refused too, also once the bridge is open.
+    const v1 = decode(await release(elsewhere, 44, two, { epoch: 1 }), paused);
+    assert.throws(() => applyRelease(at(state, 7, paused), v1, 7, paused), refusedAs('cheat', /signatures/));
+    assert.ok(signaturesValid(decode(await release(paused, 44, two, { epoch: 1 }), paused), paused.bridge));
+  });
+});
+
+describe("1.2.0: mainnet's bridge", () => {
+  // The dev form has no mainnet (its start is set by the release build): this runs in the release tree's suite.
+  test('R32 the mainnet rule names vault v2, starts paused at its first lock, and keeps 1.1.0\'s signer set', { skip: !NETWORKS.mainnet && 'dev form: no mainnet' }, () => {
+    const main = NETWORKS.mainnet.bridge;
+    assert.equal(main.source.vault, '0x3f44b762c7aabcfbc766149102e111d9b61ca1fb');
+    assert.equal(main.source.chainId, 4663n);
+    assert.equal(main.startPaused, true);
+    assert.equal(typeof main.firstLock, 'bigint');
+    assert.equal(main.setId, '2894789e1c648e96e9520b5a2e4e76a6988ac129c9edc9f04814c7c674bf71e7');
+    assert.deepEqual([main.signers.length, main.threshold, main.pause, main.resume, main.wait, main.window, main.limit], [8, 6, 2, 6, 30, 1440, 50_000_000n * COIN]);
+    const state = initialState(main);
+    assert.deepEqual([state.paused, state.next, state.credited], [true, main.firstLock, main.firstLock]);
+    assert.ok(main.from < 17180, 'H2 comes before the RandomX switch');
+    // RandomX stays as 1.1.0 set it.
+    assert.deepEqual([NETWORKS.mainnet.randomx.from, NETWORKS.mainnet.randomx.startWork], [17180, 1_200_000n]);
+  });
+});
