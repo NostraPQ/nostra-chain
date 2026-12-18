@@ -41,7 +41,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0, 1.0.1 and 1.1.0. Where the testnet code (0.3.4) differs, it says so.
+This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0 and 1.2.0. Where the testnet code (0.3.4) differs, it says so.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
 in `docs/protocol.md` to make a review easy.
@@ -73,15 +73,16 @@ Protected:
   see this computer's address. The proxy looks the names up, the node never dials another node directly, and it refuses
   `--public` with it. It doesn't hide the reward address or the blocks it mines, and a wallet that uses a node on another
   computer connects to that node directly.
-- From 1.1.0, the bridge rule (from block 17,180) pays out of the reserve only batches signed by 6 of its 8 signers,
+- From 1.1.0, the bridge rule (from 1.2.0: from block 7,369) pays out of the reserve only batches signed by 6 of its 8 signers,
   each with both ML-DSA-65 and SLH-DSA, in lock order and never twice, at most 50,000,000 N released in any 1,440 blocks, and
   only after a 30-block wait that any 2 signers can stop with a pause. After a resume no batch signed before it can come
-  back, and what it keeps waits 30 blocks again. The vault on Robinhood Chain opens later, after an outside review.
+  back, and what it keeps waits 30 blocks again. From 1.2.0 it starts paused: only a resume signed by 6 opens it.
+  The bridge code will be open source on GitHub.
 - Blocks are written with checksums, so a node killed mid-write starts again from its last whole block.
 
 Not protected yet:
 
-- The mainnet's newest checkpoint is block 5,550, in 1.1.0 (1.0.1 has block 170). For blocks after it, and for every block on a node that runs 1.0.0,
+- The mainnet's newest checkpoint is block 5,820, in 1.2.0 (1.1.0 has block 5,550, 1.0.1 block 170). For blocks after it, and for every block on a node that runs 1.0.0,
   a node that has just started, or was cut off from every other node, follows the chain with the most work until it
   has caught up.
 - A protected link checks the other node's key only when you give it, with `--peer host:port#<node key>`. Without it,

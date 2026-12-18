@@ -13,7 +13,7 @@ nostra mine                                      # mine N to it
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-Version 1.1.0. Node.js 22 or later, nothing else.
+Version 1.2.0. Node.js 22 or later, nothing else.
 
 **Real coins.** On the mainnet, N are real coins, and a payment can't be undone. Write down your 24 words and keep
 them offline: nobody can bring a wallet back without them, and nobody from Nostra will ever ask for them. The code
@@ -30,8 +30,9 @@ The mainnet runs the same program as the testnet, with the mainnet's rules:
   reward after the halvings run out. The testnet pays a flat 10 a block.
 - **The supply.** At most 1 billion: 500 million from mining (375 million to miners, 125 million burned) and a
   500 million reserve set aside in the first block for the one-way swap. The reserve has no address and no keys.
-  From 1.1.0, from block 17,180, the bridge rule pays out of it: 1 N for every 2 $NOSTRA locked in the bridge's vault
-  on Robinhood Chain, in batches that 6 of its 8 signers sign. The vault opens later, after an outside review.
+  From 1.2.0, from block 7,369, the bridge rule pays out of it: 1 N for every 2 $NOSTRA locked in the bridge's vault
+  on Robinhood Chain, in batches that 6 of its 8 signers sign. It starts paused, and a resume signed by 6 opens it.
+  The bridge code will be open source on GitHub.
   With the burn, fewer than 875 million can ever exist.
 - **Bigger blocks.** Up to 4 MB, every 60 seconds. Miners fill 1 MB by default; `--fill` raises it up to 4 MB.
 - **Fees.** The lowest fee a node takes is 0.001 N per 1,000 bytes: about 0.0113 N for a usual payment, 0.0132 N
@@ -40,7 +41,7 @@ The mainnet runs the same program as the testnet, with the mainnet's rules:
 - **Steadier block times.** The difficulty follows the last 60 blocks, and a long wait counts for up to 20 block
   times, so the chain gets back to pace faster when a big miner leaves. A block dated too far behind is refused.
 - **Safer against a fake chain.** Releases carry checkpoints: blocks every node agrees on and never leaves.
-  The testnet has seven. The mainnet's newest is block 5,550, in 1.1.0, and every later release adds a newer one.
+  The testnet has seven. The mainnet's newest is block 5,820, in 1.2.0, and every later release adds a newer one.
   A node refuses a far-away branch before spending any mining checks on it, and a node that keeps sending one is
   banned for a day. Block data is only fetched for a branch whose headers already show more work.
 - **Encrypted links between nodes.** Nodes that both run 1.0.0 or later talk over a protected link: keys agreed with X25519
@@ -97,8 +98,8 @@ confirmations, ports 4300 and 4310, seed `nostra.sh:4300`. The full consensus ru
 |---|---|---|
 | At most 1,000,000,000 N: a mining schedule of 500 million and a reserve of 500 million. `supplyLimit()` adds them up to 999,999,999.646304 | [`chain/rules.js` line 78](chain/rules.js#L78) | [`mainnet.test.js`](chain/test/mainnet.test.js): "mainnet has the decided rules and its own first block, and the rehearsal had the same rules" |
 | A quarter of every block's scheduled reward is burned, rewards halve every 2,102,400 blocks, and there is no tail | `MAINNET_REWARD`, [`chain/rules.js` line 41](chain/rules.js#L41) | [`chain.test.js`](chain/test/chain.test.js): "mainnet burns a quarter of each block reward, halves every 2,102,400 blocks and has no tail" |
-| 500 million N in reserve, with no address and no keys. Only the bridge rule pays out of it, from block 17,180 | `MAINNET_RESERVE`, [`chain/rules.js` line 47](chain/rules.js#L47) | [`mainnet.test.js`](chain/test/mainnet.test.js): "the reserve is a number in the rules: no account holds it, and every coin on the chain was mined" |
-| The bridge pays out of the reserve only batches signed by 6 of its 8 signers, with both signatures each, in lock order, at most 50,000,000 N released in any 1,440 blocks, after a 30-block wait that 2 signers can pause | `applyRelease`, [`chain/bridge.js` line 225](chain/bridge.js#L225) | [`bridge-rule.test.js`](chain/test/bridge-rule.test.js): "R27 the team servers (0–4) alone can neither release nor resume", "R11 daily limit", "R14 pause needs 2 real signers" |
+| 500 million N in reserve, with no address and no keys. Only the bridge rule pays out of it, from block 7,369 | `MAINNET_RESERVE`, [`chain/rules.js` line 47](chain/rules.js#L47) | [`mainnet.test.js`](chain/test/mainnet.test.js): "the reserve is a number in the rules: no account holds it, and every coin on the chain was mined" |
+| The bridge pays out of the reserve only batches signed by 6 of its 8 signers, with both signatures each, in lock order, at most 50,000,000 N released in any 1,440 blocks, after a 30-block wait that 2 signers can pause | `applyRelease`, [`chain/bridge.js` line 235](chain/bridge.js#L235) | [`bridge-rule.test.js`](chain/test/bridge-rule.test.js): "R27 the team servers (0–4) alone can neither release nor resume", "R11 daily limit", "R14 pause needs 2 real signers" |
 
 `npm test` runs these and every other test (see [Run the tests](#run-the-tests)). Only these two files, in under a minute:
 `node --test chain/test/chain.test.js chain/test/mainnet.test.js`. The files in `chain/`, apart from the tests,
@@ -239,7 +240,7 @@ From the repository folder:
 npm test
 ```
 
-356 tests, and all 356 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
+363 tests, and all 363 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
 [Actions page](https://github.com/NostraPQ/nostra-chain/actions). They cover the payment formats and both signatures,
 NIST's ACVP known answers for ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay
 across networks, double spends, reorganisations and the private-miner attack, difficulty on both networks' numbers,
@@ -256,7 +257,7 @@ to 4400 on `127.0.0.1`, so stop a local node first.
   paths changed. See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - `docs/protocol.md`: the consensus rules.
-- `SHA256SUMS-mainnet`: the sums of the release archives, 1.1.0, 1.0.1 and 1.0.0.
+- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
 - `release/build.py`: builds this version's archives again from this repository.
 
 ## Licence
