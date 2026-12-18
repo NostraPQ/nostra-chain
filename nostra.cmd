@@ -6,6 +6,7 @@ rem   nostra wallet new         make a wallet (nostra wallet help lists the othe
 rem   nostra tx <id>            look up one payment and check both of its signatures
 rem   nostra watch              the live screen of a node that's already running
 rem   nostra version
+rem   nostra update [--check]   says whether there is a newer release, and how to install it
 rem Your chain is kept in %USERPROFILE%\nostra\data and your wallet in %USERPROFILE%\nostra\wallet.json.
 rem If the node stops because of an error, it starts again by itself after 10 seconds.
 setlocal
@@ -45,6 +46,7 @@ if /i "%COMMAND%"=="node" goto node
 if /i "%COMMAND%"=="wallet" goto wallet
 if /i "%COMMAND%"=="tx" goto tx
 if /i "%COMMAND%"=="watch" goto watch
+if /i "%COMMAND%"=="update" goto update
 if /i "%COMMAND%"=="version" goto version
 if /i "%COMMAND%"=="--version" goto version
 if /i "%COMMAND%"=="-v" goto version
@@ -73,6 +75,10 @@ if not "%CODE%"=="2" exit /b %CODE%
 echo The node stopped. It starts again in 10 seconds (Ctrl+C to quit).
 timeout /t 10 /nobreak >nul
 goto run
+
+:update
+node "%APP%\update.js"%ARGS%
+exit /b %errorlevel%
 
 :wallet
 node "%APP%\wallet.js"%ARGS%

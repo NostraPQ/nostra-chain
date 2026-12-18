@@ -6,6 +6,7 @@
 #   nostra tx <id>            look up one payment and check both of its signatures
 #   nostra watch              the live screen of a node that's already running
 #   nostra version
+#   nostra update [--check]   update to the newest release (your chain and your wallet are kept)
 # Your chain is kept in ~/nostra/data and your wallet in ~/nostra/wallet.json, so an update never touches them.
 # If the node stops because of an error, it starts again by itself after 10 seconds. Ctrl+C stops it for good.
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -51,6 +52,7 @@ case "$command" in
   wallet) exec node "$APP/wallet.js" "$@" ;;
   tx) exec node "$APP/wallet.js" tx "$@" ;;
   watch) exec node "$APP/watch.js" "$@" ;;
+  update) exec node "$APP/update.js" "$@" ;;
   version|--version|-v) node -p "'nostra ' + require('$APP/package.json').version" ;;
   help|--help|-h|'')
     node "$APP/start.js" --help ;;

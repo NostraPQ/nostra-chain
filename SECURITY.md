@@ -41,7 +41,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0 and 1.2.0. Where the testnet code (0.3.4) differs, it says so.
+This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0 and 1.2.1. Where the testnet code (0.3.4) differs, it says so.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
 in `docs/protocol.md` to make a review easy.
@@ -78,6 +78,9 @@ Protected:
   only after a 30-block wait that any 2 signers can stop with a pause. After a resume no batch signed before it can come
   back, and what it keeps waits 30 blocks again. From 1.2.0 it starts paused: only a resume signed by 6 opens it.
   The bridge code will be open source on GitHub.
+- `nostra update` (from 1.2.1) installs only an archive whose SHA-256 is the one in nostra.sh's `SHA256SUMS-mainnet`,
+  only a version newer than the running one, and changes nothing on any mismatch. It trusts nostra.sh as the installer
+  does. On Windows it installs nothing.
 - Blocks are written with checksums, so a node killed mid-write starts again from its last whole block.
 
 Not protected yet:

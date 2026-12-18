@@ -13,7 +13,7 @@ nostra mine                                      # mine N to it
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-Version 1.2.0. Node.js 22 or later, nothing else.
+Version 1.2.1. Node.js 22 or later, nothing else.
 
 **Real coins.** On the mainnet, N are real coins, and a payment can't be undone. Write down your 24 words and keep
 them offline: nobody can bring a wallet back without them, and nobody from Nostra will ever ask for them. The code
@@ -29,7 +29,7 @@ The mainnet runs the same program as the testnet, with the mainnet's rules:
   four, and so on. A quarter of every block's scheduled reward is burned: it is paid to no address. There is no
   reward after the halvings run out. The testnet pays a flat 10 a block.
 - **The supply.** At most 1 billion: 500 million from mining (375 million to miners, 125 million burned) and a
-  500 million reserve set aside in the first block for the one-way swap. The reserve has no address and no keys.
+  500 million reserve set aside in the first block for the bridge. The reserve has no address and no keys.
   From 1.2.0, from block 7,369, the bridge rule pays out of it: 1 N for every 2 $NOSTRA locked in the bridge's vault
   on Robinhood Chain, in batches that 6 of its 8 signers sign. It starts paused, and a resume signed by 6 opens it.
   The bridge code will be open source on GitHub.
@@ -123,6 +123,10 @@ A bare Linux system may have no curl. On Debian or Ubuntu, add it first: `sudo a
 
 From block 17,180 the mainnet mines with RandomX. A computer with 4 GB of memory or more mines in fast mode (a 2 GB
 dataset); one with less mines in light mode, which is several times slower. The live screen says which.
+
+To update later (from 1.2.1): `nostra update`. It reads the newest version from nostra.sh, checks the archive against
+[SHA256SUMS-mainnet](SHA256SUMS-mainnet) and keeps your chain and your wallet; `nostra update --check` only says
+whether there is a newer release. On Windows it changes nothing and gives you the installer line to run again.
 
 On Windows, in PowerShell (no admin rights needed):
 
@@ -240,7 +244,7 @@ From the repository folder:
 npm test
 ```
 
-363 tests, and all 363 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
+373 tests, and all 373 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
 [Actions page](https://github.com/NostraPQ/nostra-chain/actions). They cover the payment formats and both signatures,
 NIST's ACVP known answers for ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay
 across networks, double spends, reorganisations and the private-miner attack, difficulty on both networks' numbers,
@@ -257,7 +261,7 @@ to 4400 on `127.0.0.1`, so stop a local node first.
   paths changed. See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - `docs/protocol.md`: the consensus rules.
-- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
+- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
 - `release/build.py`: builds this version's archives again from this repository.
 
 ## Licence
