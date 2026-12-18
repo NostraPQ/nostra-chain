@@ -1,6 +1,6 @@
 // One mining thread: tries numbers until a block has enough work or there's a newer job.
 import { parentPort, workerData } from 'node:worker_threads';
-import { powHash } from './block.js';
+import { MINER_TAG, powHash } from './block.js';
 import { fromNumber, toNumber } from './bytes.js';
 import { NEAR, tryWorth } from './odds.js';
 import { randomx } from './randomx.js';
@@ -29,7 +29,9 @@ parentPort.on('message', ({ job, header, target, key = null, fast = false, threa
   // same block, and without this they would try the same numbers in the same order and find the same blocks.
   const random = new BigUint64Array(1);
   crypto.getRandomValues(random);
-  for (let nonce = (BigInt(workerData.index) << 56n) | (random[0] >> 8n); Atomics.load(workerData.job, 0) === job; nonce++) {
+  // From 1.2.0 bits 40-55 carry MINER_TAG (block.js), and the random start is 40 bits: 2^40 tries a job before it could reach
+  // the tag, far more than any computer makes in a block's time.
+  for (let nonce = (BigInt(workerData.index) << 56n) | (BigInt(MINER_TAG) << 40n) | (random[0] & 0xff_ffff_ffffn); Atomics.load(workerData.job, 0) === job; nonce++) {
     header.set(fromNumber(nonce, 8), header.length - 8);
     if (workerData.tries) Atomics.add(workerData.tries, 0, 1n);
     const hash = work(header);

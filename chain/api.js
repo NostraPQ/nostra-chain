@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { decodeAddress } from './address.js';
-import { HEADER_SIZE } from './block.js';
+import { HEADER_SIZE, minerTagged } from './block.js';
 import { fromHex, fromNumber, toHex } from './bytes.js';
 import { Limits, visitor } from './limits.js';
 import { HOST } from './peers.js';
@@ -93,6 +93,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
     return {
       height, id, time, miner, payments: count, size, difficulty: String(difficulty), reward: String(reward + fees), took: stats.took(entry),
       ...(node.miner?.mined.has(id) && { thisNode: true }), // mined by this node, not only paid to the same address
+      ...(minerTagged(entry.header) && { tag: true }), // from 1.2.0: mined by a 1.2.0 miner (MINER_TAG in its nonce, block.js)
     };
   };
   const page = query => [number(query.get('page'), 1, 1e6) - 1, number(query.get('limit'), 20, 100)];
@@ -124,6 +125,8 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       veil: Boolean(peers.proxy), // Veil mode (through Tor): this node reaches other nodes only through a SOCKS5 proxy (--proxy)
       minFee: String(minFee(PAYMENT_SIZE, chain.network)), // the lowest fee for a payment that carries its keys, the biggest usual one
       feePerKB: String(feePerKBOf(chain.network)), // the lowest fee is this for each 1,000 bytes, rounded up
+      // From 1.2.0: of the newest `last` blocks (360 at most), how many a 1.2.0 miner made (MINER_TAG in the nonce, block.js).
+      tagged: (() => { const last = Math.min(360, chain.tip.height); let count = 0; for (let h = chain.tip.height - last + 1; h <= chain.tip.height; h++) if (minerTagged(chain.best[h].header)) count++; return { last, count }; })(),
       features: FEATURES,
       // This node's own miner, if it mines: for the live screen (watch.js). The miner starts after the API.
       mining: node.miner ? { address: node.miner.address, hashrate: node.miner.hashrate(), average: node.miner.average(), history: node.miner.history, threads: node.miner.workers.length, reward: String(rewardAt(chain.network, chain.tip.height + 1)), best: node.miner.best(), mode: node.miner.mode, ...minedBy(node.miner.address) } : null,

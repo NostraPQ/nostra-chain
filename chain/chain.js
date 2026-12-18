@@ -58,7 +58,7 @@ export class Chain {
     this.broken = new Set(); // blocks that had real work but broke a rule
     this.side = new Map(); // id -> entry, for blocks kept in memory because their branch hasn't won, oldest first
     this.sideBytes = 0;
-    this.bridge = initialState(); // the bridge rule's state at the tip (bridge.js), on a network with a bridge
+    this.bridge = initialState(network.bridge); // the bridge rule's state at the tip (bridge.js), on a network with a bridge
     this.bridgeLog = []; // every bridge item in the winning chain, oldest first, without signatures
     // For the alarm, since this node started. `reorgs`: the times it left blocks of its own for a branch with more
     // work. `refused`: branches with more work it did not follow, because they would rewrite more blocks than the

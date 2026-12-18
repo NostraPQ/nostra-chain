@@ -11,6 +11,11 @@ import { genesisOf, maxBlockSizeOf, SCRYPT } from './rules.js';
 
 const VERSION = 1;
 export const HEADER_SIZE = 117;
+// From 1.2.0 (not a rule): this release's miner sets bits 40-55 of the nonce to this tag, so the share of blocks mined with
+// 1.2.0 can be counted before the bridge opens. Any block is valid with any nonce; an older miner matches by chance once in
+// 65,536 blocks. The nonce is the header's last 8 bytes, big-endian: the tag is bytes 110 and 111.
+export const MINER_TAG = 0x4e12;
+export const minerTagged = header => header?.length === HEADER_SIZE && ((header[110] << 8) | header[111]) === MINER_TAG;
 
 const hash = (label, bytes) => createHash('sha256').update(label).update(bytes).digest('hex');
 export const blockId = header => hash('Nostra block v1\n', header);

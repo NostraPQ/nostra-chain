@@ -52,6 +52,13 @@ export const DEFAULTS = Object.freeze({
   minAmount: 50n * COIN, // the vault's MIN_LOCK, 100 $NOSTRA
   maxAmount: 500_000n * COIN, // the vault's MAX_LOCK, 1,000,000 $NOSTRA
   closeHeight: null, // no end, as the public pages say. A 2-year end would be `from + 1_051_200`
+  // From 1.2.0. `startPaused`: the rule starts paused at `from`, so nothing can be released until a resume is in a block;
+  // a network whose older nodes don't know the rule yet opens only when most of its miners run the new one.
+  // `firstLock`: the first lock the rule may release (`next` and `credited` start there), so locks paid another way
+  // before the rule (the interim service) are never paid again. The opening resume (control 0 of a bridge that started
+  // paused) may move the start higher: its `voidFrom`, at least `firstLock`, becomes `next` and `credited`.
+  startPaused: false,
+  firstLock: 0n,
 });
 
 // A Robinhood vault's amount in token units (18 decimals) for an amount in N units (8 decimals): 2 tokens per N.
@@ -88,6 +95,8 @@ export function makeBridge(options) {
   for (const key of ['wait', 'window', 'maxBatch', 'perBlock']) if (!Number.isInteger(bridge[key]) || bridge[key] < 1) throw new Error(`${key} must be a whole number of 1 or more.`);
   if (bridge.maxBatch > DEFAULTS.maxBatch) throw new Error(`maxBatch is at most ${DEFAULTS.maxBatch}, so an item always fits a message (MAX_ITEM_SIZE).`);
   if (bridge.closeHeight !== null && (!Number.isInteger(bridge.closeHeight) || bridge.closeHeight < bridge.from)) throw new Error('closeHeight is null or a height after `from`.');
+  if (typeof bridge.startPaused !== 'boolean') throw new Error('startPaused is true or false.');
+  if (typeof bridge.firstLock !== 'bigint' || bridge.firstLock < 0n || bridge.firstLock >= 2n ** 64n) throw new Error('firstLock is a BigInt from 0 below 2^64.');
   bridge.setId = toHex(sha256(concat(
     text('Nostra bridge signers v1\n'), Uint8Array.of(threshold, pause, resume, n),
     ...signers.flatMap(signer => [signer.lattice, signer.hash]),
@@ -187,9 +196,10 @@ export function signaturesValid(item, bridge) {
 
 // ---- the state ----
 
-export const initialState = () => Object.freeze({
-  next: 0n, credited: 0n, pending: Object.freeze([]), claimed: 0n, pendingAmount: 0n, voided: 0n,
-  paused: false, controls: 0, recent: Object.freeze([]), batches: 0, // `batches`: in the block being applied
+// `bridge` (from 1.2.0): a network's bridge section, for `firstLock` and `startPaused`. Without one, the 1.1.0 start.
+export const initialState = bridge => Object.freeze({
+  next: bridge?.firstLock ?? 0n, credited: bridge?.firstLock ?? 0n, pending: Object.freeze([]), claimed: 0n, pendingAmount: 0n, voided: 0n,
+  paused: bridge?.startPaused ?? false, controls: 0, recent: Object.freeze([]), batches: 0, // `batches`: in the block being applied
 });
 
 const freeze = state => Object.freeze({ ...state, pending: Object.freeze(state.pending), recent: Object.freeze(state.recent) });
@@ -257,9 +267,14 @@ export function applyControl(state, item, height, network, { verify = signatures
   if (item.action === RESUME && !state.paused) throw stale('The bridge is not paused.');
   // Stale, not cheat: whether voidFrom is in range depends on the node's chain, and an honest peer on another branch
   // may pass it on. In a block it still makes the block invalid.
-  if (item.action === RESUME && (item.voidFrom < state.credited || item.voidFrom > state.next)) throw stale('A resume can only void pending locks.');
+  // The opening resume (1.2.0): control 0 of a bridge that started paused. Nothing was released yet, so nothing is
+  // pending, and its `voidFrom` (at least the first lock) is where releases start.
+  const opening = item.action === RESUME && bridge.startPaused && state.controls === 0;
+  if (opening && item.voidFrom < state.next) throw stale(`The opening resume starts at lock ${state.next} or later.`);
+  if (item.action === RESUME && !opening && (item.voidFrom < state.credited || item.voidFrom > state.next)) throw stale('A resume can only void pending locks.');
   if (!verify(item, bridge)) throw cheat('A control does not have valid signatures from the signers it names.');
   if (item.action === PAUSE) return freeze({ ...state, paused: true, controls: state.controls + 1 });
+  if (opening) return freeze({ ...state, next: item.voidFrom, credited: item.voidFrom, paused: false, controls: 1 });
   // Resume: every pending entry from lock `voidFrom` on goes back to the reserve, and is released again later (in the
   // new epoch). Every batch it keeps waits the full `wait` again from this block: a resume can't make anything pay
   // sooner, so after any resume the honest signers have the whole wait to pause again (even if the resume was signed
@@ -291,6 +306,7 @@ export function bridgeView(state, height, network) {
     signers: bridge.signers.map(signer => toHex(sha256(concat(signer.lattice, signer.hash)))),
     threshold: bridge.threshold, pause: bridge.pause, resume: bridge.resume,
     source: { chainId: n(bridge.source.chainId), vault: bridge.source.vault },
+    startPaused: bridge.startPaused, firstLock: n(bridge.firstLock), // from 1.2.0
     wait: bridge.wait, next: n(state.next), credited: n(state.credited), paused: state.paused, controls: state.controls,
     window: { blocks: bridge.window, limit: n(bridge.limit), used: n(windowUsed(state, height + 1, bridge)) },
     reserve: reserveView(state, network),
