@@ -56,7 +56,7 @@ Signatures always come last: the ML-DSA-65 signature (3,309 bytes), then the SLH
 Every form ends its signed fields with `expires` (4 bytes): the last block height it may go into, or 0 for never.
 The table leaves it out of the field lists, but includes it in the sizes.
 
-**Bridge items.** From release 1.1.0, on a network whose rules have a bridge (the mainnet, from block 17,180), a
+**Bridge items.** From release 1.1.0, on a network whose rules have a bridge (the mainnet, from block 7,369), a
 block's list can also hold forms 5 and 6, the bridge rule's release batches and controls. They are not payments: they
 have no sender, counter or fee. Section 8 describes them.
 
@@ -224,7 +224,7 @@ limit is a node rule, so it isn't part of the genesis id.
 **Checkpoints.** A release may carry checkpoints for a network: a height and the id of the block the network has
 there, with `minWork`, the chain's total work at the newest one. A node refuses a header at a checkpoint height with
 another id, and never moves to a branch that forks below its newest checkpoint that it has, caught up or not. A chain
-with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1, and its newest block 5,550, in 1.1.0. 1.0.0
+with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1, and its newest block 5,820, in 1.2.0. 1.0.0
 was made before the first block and has none; each later release adds one (`chain/checkpoint.js` proposes it from two nodes and refuses a release whose newest checkpoint
 is more than two weeks of blocks old). The testnet's are in `rules.js` (`TESTNET_CHECKPOINTS`, heights 500 to 3,350).
 Checkpoints are a node rule too: they aren't part of the genesis id, and a block is never valid because of one.
@@ -267,7 +267,7 @@ is no tail, so once the halved amount reaches 0 units, blocks pay fees only.
 
 **Reserve.** The mainnet sets aside 500,000,000 N at its first block for the one-way swap from $NOSTRA (2 $NOSTRA for
 1 N). It is a number in the rules and part of the genesis id: it has no address and no keys, so no payment can move it.
-From release 1.1.0 the bridge rule below pays out of it, from block 17,180. Nothing else does.
+From release 1.1.0 the bridge rule below pays out of it, on the mainnet from block 7,369 (release 1.2.0). Nothing else does.
 
 **Supply.** At most 1 billion N: the 500 million of the schedule and the 500 million reserve. This limit isn't a
 separate rule: it follows from the two. With the burn, fewer than 875 million can ever exist. `GET /api/supply` shows
@@ -281,8 +281,16 @@ The rule that pays out of the reserve for the one-way swap: a holder locks $NOST
 Chain, and the mainnet pays 1 N for every 2 $NOSTRA to the address the lock names. A network has it only if its rules
 carry a `bridge` section: 8 signers, each with an ML-DSA-65 key and an SLH-DSA key, the source (Robinhood Chain's id,
 4663, and the vault's address), and `from`, the first height where it applies. On the mainnet `from` is block
-17,180. Below it, a block that holds a bridge item is invalid, and nodes don't take or pass on one. A node on an
-older release refuses the first block that holds one. The vault opens later, after an outside review.
+7,369 (from release 1.2.0; 1.1.0 had block 17,180 and vault v1's address). Below it, a block that holds a bridge item is
+invalid, and nodes don't take or pass on one. A node on an older release refuses the first block that holds one.
+The bridge code will be open source on GitHub.
+
+**A paused start (from release 1.2.0).** A `bridge` section may also set `startPaused` and `firstLock`. With
+`startPaused` the rule starts paused at `from`: no release batch is taken until a resume is in a block. `next` and
+`credited` start at `firstLock`, so locks paid another way before the rule are never paid again. The first control of a
+bridge that started paused can only be a resume, and its `voidFrom` may be `firstLock` or any higher lock: `next` and
+`credited` become `voidFrom`, so releases start at that vault lock. After it, pauses and resumes work as below. On the
+mainnet the bridge starts paused, `firstLock` is 2, and the vault is vault v2, `0x3f44b762c7aabcfbc766149102e111d9b61ca1fb`.
 
 Two forms can stand in a block's list beside the payments. Numbers are big-endian, amounts in units:
 
@@ -329,7 +337,8 @@ the batch waits its 30 blocks.
 
 A **control** is valid only if h is at least `from`, its sequence is the number of controls so far, and its signatures
 verify. A pause needs exactly 2 signers, `voidFrom` 0 and a bridge that isn't paused: waiting batches then stay
-unpaid. A resume needs exactly 6 signers, a paused bridge, and a `voidFrom` from `credited` to `next`. Every waiting
+unpaid. A resume needs exactly 6 signers, a paused bridge, and a `voidFrom` from `credited` to `next` (the opening resume of a
+paused start: `firstLock` or higher, see above). Every waiting
 lock from `voidFrom` on is voided: its N goes back to the reserve, and `next` becomes `voidFrom`, so those locks can be
 released again, in a batch signed in the new epoch. Every batch the resume keeps waits its 30 blocks again from the
 resume's block, so a resume never makes anything pay sooner. A resume with `voidFrom` equal to `next` voids nothing.
@@ -344,6 +353,9 @@ in the blocks they make.
 ## 9. Node rules (not consensus)
 
 These keep a node fair and protect it. Blocks don't check them, and nodes may differ.
+
+- **Miner tag (from 1.2.0):** the release's miner sets bits 40 to 55 of the nonce to `0x4e12`, so the share of blocks
+  mined with a release can be counted. Any nonce is valid; an older miner matches by chance once in 65,536 blocks.
 
 - **Lowest fee:** `ceil(size × feePerKB / 1,000)` units. On the mainnet `feePerKB` is 100,000 units, so 0.001 N for
   each 1,000 bytes: 1,321,000 units (0.01321 N) for version 1, 1,125,800 for 2, 1,320,600 for 3, 1,515,800 for 4.
@@ -447,4 +459,4 @@ secret for the same ciphertext with one bit changed.
 ## 11. Not in version 1
 
 Seed node keys shipped in the rules, and smart contracts. RandomX mining (section 4) and the swap rule that pays out of
-the reserve (section 8) came with release 1.1.0, both from block 17,180.
+the reserve (section 8) came with release 1.1.0, both from block 17,180; release 1.2.0 moved the swap rule to block 7,369, paused at the start.
