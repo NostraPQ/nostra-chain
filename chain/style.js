@@ -8,11 +8,22 @@ export const lilac = paint('104;90;160', 61); // #685AA0, the brand colour
 export const white = paint('255;255;255', 231); // the NOSTRA wordmark
 export const light = paint('154;139;214', 141); // #9A8BD6
 export const green = paint('111;191;115', 71);
-export const amber = paint('217;164;65', 179);
+export const amber = paint('217;164;65', 179); // warnings, and mining (one colour for each subject, as on the website)
+export const blue = paint('92;141;222', 68); // nodes
+export const gold = paint('214;178;84', 179); // rewards
 export const red = paint('217;95;95', 167);
 export const dim = text => (colours ? `\x1b[2m${text}\x1b[22m` : text);
 export const bold = text => (colours ? `\x1b[1m${text}\x1b[22m` : text);
 export const visible = text => text.replace(/\x1b\[[0-9;]*m/g, '');
+
+// Plain characters only, for a terminal whose font has no box drawing, blocks or braille: NOSTRA_ASCII=1, and the Linux
+// console (TERM=linux). Nothing on the screen says anything by its shape alone, so every line still reads. One character
+// for one, so every line keeps its width.
+export const ascii = process.env.NOSTRA_ASCII === '1' || process.env.TERM === 'linux';
+const GLYPHS = { '─': '-', '│': '|', '┌': '+', '┐': '+', '└': '+', '┘': '+', '█': '#', '▓': '#', '▒': '=', '░': '.', '▁': '_', '▂': '.', '▃': ':', '▄': '-', '▅': '=', '▆': '+', '▇': '*',
+  '▀': '"', '●': '*', '★': '*', '…': '.', '·': '-', '■': '#', '▲': '^', '▼': 'v', '❚': '|', '✓': '+', '✕': 'x', '⇄': '=', '⠿': '*', '▶': '>', '✗': 'x' };
+const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+export const plainGlyphs = text => (ascii ? text.replace(/[^\x00-\x7f]/gu, char => GLYPHS[char] ?? (SPINNER.includes(char) ? '|/-\\'[SPINNER.indexOf(char) % 4] : '?')) : text);
 export const width = text => [...visible(text)].length;
 export const pad = (text, size) => text + ' '.repeat(Math.max(0, size - width(text)));
 export const cut = (text, size) => (width(text) <= size ? text : [...visible(text)].slice(0, Math.max(0, size - 1)).join('') + '…');

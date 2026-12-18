@@ -3,7 +3,8 @@
 //   in watch.js, for a node that's already running (Ctrl+C then stops only the screen).
 // Piped into a file or a service log, watch.js prints one plain line for each block and event instead.
 // Colour follows the terminal: full colour where it says so, 256 colours otherwise, none with NO_COLOR.
-import { amber, bold, colours, cut, dim, green, light, lilac, pad, red, rule, tag, visible, white, width } from './style.js';
+import { oddsOf, oddsWords, worthWords } from './odds.js';
+import { amber, ascii, blue, bold, colours, cut, dim, gold, green, light, lilac, pad, plainGlyphs, red, tag, visible, width } from './style.js';
 
 const COIN = 100_000_000n;
 const out = process.stdout;
@@ -51,7 +52,7 @@ const WORD = [0, 1, 2].map(row => [...'NOSTRA'].map(letter => LETTERS[letter][ro
 
 // Shown by start.js straight away, while the node opens its saved chain, before the live screen can start.
 export function splash(text) {
-  const lines = MARK.map((row, i) => `  ${lilac(row)}${i >= 1 && i <= 3 ? `   ${bold(white(WORD[i - 1]))}` : ''}`);
+  const lines = MARK.map((row, i) => `  ${lilac(row)}${i >= 1 && i <= 3 ? `   ${bold(WORD[i - 1])}` : ''}`);
   out.write(`\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H${lines.join('\n')}\n\n  ${light('⠿')} ${text}\n`);
 }
 export const leaveScreen = () => out.write('\x1b[?25h\x1b[?1049l');
@@ -116,7 +117,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   function note(kind, text, ms = Date.now()) {
     state.log.push({ kind, text, ms });
     if (state.log.length > MAX_LOG) state.log.shift();
-    if (!live && !frameWidth) console.log(`${stamp(ms)}  ${visible(text)}`);
+    if (!live && !frameWidth) console.log(plainGlyphs(`${stamp(ms)}  ${visible(text)}`));
   }
   // Who mined a block: this node itself, another node paying the same address, or someone else.
   const whose = block => (block.thisNode ? 'node' : block.miner === mine() ? (minerOf(state.status)?.old ? 'node' : 'same') : 'other');
@@ -125,7 +126,9 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     const tag = kind === 'node' ? bold(lilac('★ this node')) : kind === 'same' ? light('same address') : '';
     const who = `${kind === 'other' ? short(block.miner) : lilac(short(block.miner))} ${pad(tag, 12)}`;
     const text = `${light('■')} ${bold(`#${thousands(block.height)}`.padEnd(8))} ${dim(block.id.slice(0, 8))}  ${`${span(block.took ?? 0)}`.padStart(6)}  ${who}  ${`${block.payments} pay${block.payments === 1 ? ' ' : 's'}`.padStart(7)}  ${bytes(block.size).padStart(8)}`;
-    return { kind, text, ms: block.time * 1000, height: block.height };
+    // On a narrow screen: without the id and the size, so the line isn't cut.
+    const short_ = `${light('■')} ${bold(`#${thousands(block.height)}`.padEnd(8))} ${`${span(block.took ?? 0)}`.padStart(6)}  ${who}  ${`${block.payments} pay${block.payments === 1 ? ' ' : 's'}`.padStart(7)}`;
+    return { kind, text, narrow: short_, ms: block.time * 1000, height: block.height };
   }
 
   async function poll() {
@@ -142,9 +145,10 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
       if (before) {
         if (status.peers > before.peers) note('good', green(`▲ Peer joined  (${status.peers} connected)`));
         if (status.peers < before.peers) note('warn', amber(`▼ Peer left  (${status.peers} connected)`));
-        const paused = s => s.miningPaused && !settling(s) && Boolean(minerOf(s)); // a node that doesn't mine has nothing to pause
+        const paused = s => s.miningPaused && !s.loading && !settling(s) && Boolean(minerOf(s)); // a node that doesn't mine has nothing to pause
         if (paused(status) && !paused(before)) note('warn', amber('❚❚ Mining paused: no other node to talk to'));
         if (!status.miningPaused && paused(before)) note('good', green('▶ Mining again'));
+        if (!status.loading && before.loading && minerOf(status)) note('good', green('▶ The chain is complete: mining'));
         if (status.synced === true && before.synced === false) note('good', green('✓ Caught up with the network'));
         if (status.synced === false && before.synced === true) note('warn', amber('… Catching up: no other node for a while'));
       }
@@ -160,7 +164,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
         for (const block of fresh) {
           const entry = blockEntry(block);
           state.log.push(entry);
-          if (!live && !frameWidth && before) console.log(`${stamp(entry.ms)}  ${visible(entry.text)}`);
+          if (!live && !frameWidth && before) console.log(plainGlyphs(`${stamp(entry.ms)}  ${visible(entry.text)}`));
         }
         state.log.sort((a, b) => a.ms - b.ms || (a.height ?? 0) - (b.height ?? 0));
         while (state.log.length > MAX_LOG) state.log.shift();
@@ -192,11 +196,13 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     const s = state.status;
     const words = [
       '',
-      ...WORD.map(line => bold(white(line))),
+      ...WORD.map(line => bold(line)), // the terminal's own text colour: white on a dark one, ink on a light one
       '',
       light('post-quantum proof of work  ·  two signatures'),
       `${state.network?.id ? `${tag(state.network.id)}  ` : ''}${dim(`${state.network?.id ?? 'nostra'}  ·  node v${state.network?.version ?? '?'}  ·  up ${s ? span(s.uptime ?? 0) : '-'}`)}`,
     ];
+    // Plain characters: the name in letters, and the same two lines under it.
+    if (ascii) return ['', `  ${bold('N  O  S  T  R  A')}`, ...words.slice(5).map(line => `  ${cut(line, size - 2)}`)];
     const side = size >= 64;
     const lines = [];
     for (let row = 0; row < 7; row++) lines.push(`  ${lilac(MARK[row])}${side ? `   ${cut(words[row] ?? '', size - 21)}` : ''}`);
@@ -204,67 +210,96 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     return lines;
   }
 
-  // How long this node should take to find a block, at its share of the network's hashrate. Blocks come at random,
-  // so it's an average, not a promise.
-  function nextBlock(m) {
-    const power = state.stats?.power ?? 0;
-    if (!m?.hashrate || !power) return dim('-');
-    const share = Math.min(1, m.hashrate / power);
-    return `~${span(blockTime() / share)} ${dim(`(${share >= 0.995 ? '100' : (share * 100).toFixed(share < 0.1 ? 1 : 0)}% of network)`)}`;
-  }
-
-  // A node that doesn't mine: what it does for the network.
-  function nodePairs(s) {
-    const r = s.relayed;
-    const status = !s.peers ? amber(settling(s) ? '… finding peers' : '… no peers yet') : s.synced === false ? amber('… catching up') : green('● synced');
+  // The miner's odds (odds.js), the same as in every Nostra miner: from its tries a second over the last 5 minutes, the
+  // difficulty (the tries a block needs on average) and the block reward. Blocks come at random: averages, never a
+  // countdown. Then its closest try of every try and its near-misses since 00:00 UTC, which stay on this computer.
+  function oddsRows(s, m, known) {
+    const minutes = (m.history ?? []).slice(-5);
+    const speed = minutes.length === 5 ? minutes.reduce((sum, rate) => sum + rate, 0) / 5 : m.hashrate;
+    const words = known ? oddsWords(oddsOf({ speed, difficulty: s.difficulty, reward: m.reward ?? 0 })) : null;
+    const best = known ? m.best : null;
     return [
-      ['Height', bold(thousands(s.height))],
-      ['Peers', s.peers ? String(s.peers) : amber('0')],
-      ['Status', status],
-      ['Uptime', span(s.uptime ?? 0)],
-      ['Relayed', r ? `${bold(thousands(r.out))} ${dim('blocks sent')}  ${thousands(r.in)} ${dim('received')}` : dim('-')],
-      ['Public', s.public ? green('yes, others can connect') : dim('no (--public opens it)')],
-      ['Difficulty', big(s.difficulty)],
-      ['Network', rate(state.stats?.power ?? 0)],
-      ['Waiting', `${thousands(s.waiting ?? 0)} payment${s.waiting === 1 ? '' : 's'}`],
-      ['Last block', state.blocks[0] ? `${span(Date.now() / 1000 - state.blocks[0].time)} ago` : dim('none yet')],
+      ['Block every', words ? `${bold(words.wait)} ${dim('on average')}` : dim('-')],
+      ['Next 24 h', words ? `${bold(words.chance)} ${dim('chance')}` : dim('-')],
+      ['Per day', words && m.reward ? `${gold(`${words.coins} N`)} ${dim('on average')}` : dim('-')],
+      ['Closest try', !best ? dim('-') : best.closest === null ? dim('none yet today') : best.closest >= 100 ? lilac('a block today') : `${bold(worthWords(best.closest))} ${dim('of a block')}`],
+      ['Near-misses', best ? `${thousands(best.nearMisses)} ${dim('today')}` : dim('-')],
     ];
   }
 
-  function panel(size) {
-    const s = state.status;
-    const m = minerOf(s);
-    const status = s.miningPaused ? (settling(s) ? amber('… finding peers') : amber('❚❚ paused: no peers')) : s.synced === false ? amber('… catching up') : green('● synced');
-    const account = state.account;
-    const unlock = m?.nextUnlock;
-    const known = m && !m.old;
-    const syncing = s.synced === false && s.peers > 0 && !s.miningPaused; // syncing from peers, so blocks mined on the old tip are soon dropped: no count yet
-    const pairs = !m ? nodePairs(s) : [
-      ['Hashrate', known ? `${bold(rate(m.hashrate))} ${dim(`avg ${rate(m.average)}`)}` : dim(m ? 'after a node restart' : 'not mining')],
-      ['Height', bold(thousands(s.height))],
-      ['Uptime', span(s.uptime ?? 0)],
-      ['Difficulty', big(s.difficulty)],
-      ['Peers', s.peers ? String(s.peers) : amber('0')],
-      ['Status', status],
-      ['This node', known && syncing ? dim('counts once synced') : known ? `${bold(lilac(`★ ${thousands(m.thisNode ?? 0)}`))} found` : m ? `${bold(String(account?.mined?.count ?? 0))} blocks` : dim('-')],
-      ['Same address', known ? `${thousands(Math.max(0, m.blocks - (m.thisNode ?? 0)))} ${dim('by other nodes')}` : dim('-')],
-      ['Next block', known ? nextBlock(m) : dim('-')],
-      ['Earned', known && syncing ? dim('counts once synced') : known ? `${coins(m.earned)} N` : account ? dim(`balance ${coins(account.balance)}`) : dim('-')],
-      ['Spendable', known ? `${bold(coins(m.spendable))} N` : account ? `${coins(account.spendable)} N` : dim('-')],
-      ['Next unlock', unlock ? `+${coins(unlock.amount)} at #${thousands(unlock.at)} ${dim(`(in ${unlock.in})`)}` : dim(known ? 'nothing waiting' : '-')],
-      ['Network', rate(state.stats?.power ?? 0)],
-      ['Waiting', `${thousands(s.waiting ?? 0)} payment${s.waiting === 1 ? '' : 's'}`],
-      ['Last block', state.blocks[0] ? `${span(Date.now() / 1000 - state.blocks[0].time)} ago` : dim('none yet')],
-    ];
-    const columns = size >= 110 ? 3 : 2;
+  // A section's title line, in the colour of its subject, with a short state at its right end:
+  //   ── NODE ──────────────────────────── ● synced ──
+  function section(title, colour, size, right = '') {
+    const end = right ? ` ${right} ${lilac('──')}` : '';
+    return `  ${lilac('──')} ${bold(colour(title))} ${lilac('─'.repeat(Math.max(0, size - width(title) - 8 - width(end))))}${end}`;
+  }
+
+  // Rows of label and value, in two columns (three on a wide screen), all labels the same width.
+  function grid(pairs, size) {
+    const columns = size >= 120 ? 3 : 2;
     const cell = Math.floor((size - 4) / columns);
     const label = 14;
     const lines = [];
     for (let i = 0; i < pairs.length; i += columns) {
-      lines.push('  ' + pairs.slice(i, i + columns).map(([name, value]) => pad(cut(`${dim(name.padEnd(label))}${value}`, cell - 2), cell)).join(''));
+      lines.push(('  ' + pairs.slice(i, i + columns).map(([name, value]) => pad(cut(`${dim(name.padEnd(label))}${value}`, cell - 2), cell)).join('')).trimEnd());
     }
-    if (m) lines.push(`  ${dim('Address'.padEnd(label))}${size >= 94 ? m.address : short(m.address)}${m.threads ? dim(`   ·  ${m.threads} thread${m.threads === 1 ? '' : 's'}`) : ''}`);
     return lines;
+  }
+
+  // What the node is doing, in words: the colour only repeats it.
+  function nodeState(s) {
+    if (!s.peers) return amber(settling(s) ? '… finding peers' : '… no other node yet');
+    if (s.loading) return amber(`… loading the chain${syncShare(s) === null ? '' : ` ${(syncShare(s) * 100).toFixed(1)}%`}`);
+    if (s.synced === false) return amber('… catching up');
+    return green('● synced');
+  }
+  // How much of the network's known work this node has, from 0 to 1, or null when it has it all.
+  function syncShare(s) {
+    const work = BigInt(s?.sync?.work ?? 0), best = BigInt(s?.sync?.best ?? 0);
+    if (!s?.peers || !best || work * 1000n >= best * 999n) return null;
+    return Number((work * 10000n) / best) / 10000;
+  }
+
+  // Every node, mining or not: the chain it holds and what it does for the network.
+  function nodeSection(size) {
+    const s = state.status;
+    const r = s.relayed;
+    const links = s.links?.protected ? dim(`  (${s.links.protected} protected)`) : '';
+    const reach = s.veil ? light('Veil mode (through Tor)') : s.public ? green('public, open to others') : dim('outgoing only');
+    return [section('NODE', blue, size, nodeState(s)), ...grid([
+      ['Height', bold(thousands(s.height))],
+      ['Peers', s.peers ? `${bold(String(s.peers))}${links}` : amber('0')],
+      ['Last block', state.blocks[0] ? `${span(Date.now() / 1000 - state.blocks[0].time)} ago` : dim('none yet')],
+      ['Network', rate(state.stats?.power ?? 0)],
+      ['Difficulty', big(s.difficulty)],
+      ['Relayed', r ? `${thousands(r.out)} ${dim('out')}  ${thousands(r.in)} ${dim('in')}` : dim('-')],
+      ['Waiting', `${thousands(s.waiting ?? 0)} payment${s.waiting === 1 ? '' : 's'}`],
+      ['Reach', reach],
+    ], size)];
+  }
+
+  // A node that mines: its own work and what it earned.
+  function minerSection(size) {
+    const s = state.status;
+    const m = minerOf(s);
+    if (!m) return [];
+    const account = state.account;
+    const unlock = m.nextUnlock;
+    const known = !m.old;
+    // Syncing from peers, or loading the chain before it mines: blocks mined on an old tip are soon dropped, so no count yet.
+    const syncing = s.synced === false && s.peers > 0 && (!s.miningPaused || s.loading);
+    // How it mines, once that isn't scrypt any more: 'RandomX, fast' (the 2 GB dataset) or 'RandomX, light'.
+    const way = m.mode && m.mode !== 'scrypt' ? ` · ${m.mode}` : '';
+    const threads = m.threads ? dim(`${m.threads} thread${m.threads === 1 ? '' : 's'}${way}`) : '';
+    return [section('MINER', amber, size, threads), ...grid([
+      ['Hashrate', known ? `${bold(rate(m.hashrate))} ${dim(`avg ${rate(m.average)}`)}` : dim('after a node restart')],
+      ...oddsRows(s, m, known),
+      ['This node', known && syncing ? dim('counts once synced') : known ? `${bold(lilac(`★ ${thousands(m.thisNode ?? 0)}`))} found` : `${bold(String(account?.mined?.count ?? 0))} blocks`],
+      ['Same address', known ? `${thousands(Math.max(0, m.blocks - (m.thisNode ?? 0)))} ${dim('by other nodes')}` : dim('-')],
+      ['Earned', known && syncing ? dim('counts once synced') : known ? gold(`${coins(m.earned)} N`) : account ? dim(`balance ${coins(account.balance)}`) : dim('-')],
+      ['Spendable', known ? bold(gold(`${coins(m.spendable)} N`)) : account ? gold(`${coins(account.spendable)} N`) : dim('-')],
+      ['Next unlock', unlock ? `${gold(`+${coins(unlock.amount)} N`)} at #${thousands(unlock.at)} ${dim(`(in ${unlock.in})`)}` : dim(known ? 'nothing waiting' : '-')],
+    ], size), `  ${dim('Address'.padEnd(14))}${size >= 94 ? m.address : short(m.address)}`];
   }
 
   // The last 30 minutes of hashrate, one bar a minute (from the node), with the last minute filled in as it goes.
@@ -282,12 +317,15 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   // While the node downloads the chain: how much of the network's work it has, as a bar.
   function syncLine(size) {
     const s = state.status;
-    const work = BigInt(s?.sync?.work ?? 0), best = BigInt(s?.sync?.best ?? 0);
-    if (!s?.peers || !best || work * 1000n >= best * 999n) return null;
-    const share = Number((work * 10000n) / best) / 10000;
+    const share = syncShare(s);
+    if (share === null) return null;
     const bar = Math.max(10, Math.min(40, size - 52));
     const filled = Math.floor(share * bar);
-    return `  ${light(SPIN[frame % SPIN.length])} ${bold('Syncing')}  ${lilac('█'.repeat(filled))}${dim('░'.repeat(bar - filled))}  ${bold(`${(share * 100).toFixed(1)}%`)}  ${dim(`block ${thousands(s.height)}`)}`;
+    // A miner that waits for the chain says so; a node that only catches up a few blocks is just syncing.
+    const loading = s.loading && minerOf(s);
+    const line = `  ${light(SPIN[frame % SPIN.length])} ${bold(loading ? 'Loading the chain' : 'Syncing')}  ${lilac('█'.repeat(filled))}${dim('░'.repeat(bar - filled))}  ${bold(`${(share * 100).toFixed(1)}%`)}  ${dim(`block ${thousands(s.height)}`)}`;
+    const after = dim('  ·  mining starts when it is complete');
+    return loading && width(line) + width(after) <= size ? line + after : line;
   }
 
   function miningLine(size) {
@@ -296,6 +334,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     if (syncing) return syncing;
     const m = minerOf(s);
     if (!m) return `  ${lilac(SPIN[frame % SPIN.length])} ${bold('Full node')}  ${dim('checks every block and payment, and passes them on to its peers')}`;
+    if (s.loading) return `  ${amber(SPIN[frame % SPIN.length])} ${bold('Loading the chain')}  ${dim('mining starts when it is complete')}`;
     if (s.miningPaused && settling(s)) return `  ${amber(SPIN[frame % SPIN.length])} ${bold('Finding peers')}  ${dim('mining starts as soon as another node connects')}`;
     if (s.miningPaused) return `  ${amber('❚❚')} ${bold('Mining paused')}  ${dim('no other node to talk to; it starts again by itself')}`;
     const since = state.blocks[0] ? Math.max(0, Date.now() / 1000 - state.blocks[0].time) : 0;
@@ -303,7 +342,8 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     const filled = Math.min(bar - 1, Math.floor((since / blockTime()) * bar * 0.8)); // a guide, not a promise: blocks come at random
     const chisel = lilac('▓'.repeat(filled)) + light('▒') + dim('░'.repeat(Math.max(0, bar - filled - 1)));
     const hash = Array.from({ length: 12 }, () => HEX[Math.floor(Math.random() * 16)]).join('');
-    return `  ${lilac(SPIN[frame % SPIN.length])} ${bold(`Mining #${thousands(s.height + 1)}`)}  ${chisel}  ${dim(`scrypt ${hash}`)}  ${dim(span(since))}`;
+    const work = m.mode?.startsWith('RandomX') ? 'RandomX' : 'scrypt'; // the miner's own word (miner.js); a node before 1.1.0 has none: scrypt
+    return `  ${lilac(SPIN[frame % SPIN.length])} ${bold(`Mining #${thousands(s.height + 1)}`)}  ${chisel}  ${dim(`${work} ${hash}`)}  ${dim(span(since))}`;
   }
 
   function chainLines(size) {
@@ -317,7 +357,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     blocks.forEach((block, index) => {
       const kind = whose(block);
       kinds.push(kind);
-      const inner = [`#${block.height}`, kind === 'node' ? '★ this node' : kind === 'same' ? 'same address' : short(block.miner), `${block.payments} pay ${bytes(block.size)}`];
+      const inner = [`#${block.height}`, kind === 'node' ? '★ this node' : kind === 'same' ? 'same address' : short(block.miner), `${block.payments} pay ${block.size >= 10_000 && block.size < 1_000_000 ? `${Math.round(block.size / 1000)} KB` : bytes(block.size)}`]; // whole KB, so it fits the box
       rows[0] += ' ┌─────────────┐';
       for (let r = 0; r < 3; r++) rows[r + 1] += (r === 1 && index ? '─' : ' ') + '│' + ` ${inner[r]}`.slice(0, 13).padEnd(13) + '│';
       rows[4] += ' └─────────────┘';
@@ -338,9 +378,9 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
 
   function logLines(size, count) {
     const full = size >= 92;
-    return state.log.slice(-count).map(({ text, ms }) => {
+    return state.log.slice(-count).map(({ text, narrow, ms }) => {
       const time = full ? stamp(ms) : stamp(ms).slice(11);
-      return `  ${dim(time)}  ${cut(text, size - time.length - 6)}`;
+      return `  ${dim(time)}  ${cut(full || !narrow ? text : narrow, size - time.length - 6)}`;
     });
   }
 
@@ -358,14 +398,16 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     if (state.error && !state.status) lines = [...top, `  ${red('✕')} ${state.error}`];
     else if (!state.status) lines = [...top, `  ${dim('Connecting to the node…')}`];
     else {
-      const body = [rule(mining ? 'MINER' : 'NODE', size), ...panel(size), ...graph(size), '', miningLine(size), ''];
+      // One screen for a node and a miner: the node's part always, the miner's under it when it mines.
+      const body = [...nodeSection(size), '', ...(mining ? [...minerSection(size), ...graph(size), ''] : []), miningLine(size), ''];
       const withChain = tall - top.length - body.length >= 18;
-      const chain = withChain ? [rule('CHAIN', size), ...chainLines(size), ''] : [];
+      const chain = withChain ? [section('CHAIN', lilac, size), ...chainLines(size), ''] : [];
       const room = Math.max(3, tall - top.length - body.length - chain.length - 4);
-      lines = [...top, ...body, ...chain, rule('LOG', size), ...logLines(size, room)];
+      lines = [...top, ...body, ...chain, section('LOG', lilac, size), ...logLines(size, room)];
     }
     lines.push('', `  ${dim(cut(foot, size - 2))}`);
-    if (fixedWidth) return lines.join('\n');
+    if (ascii) lines = lines.map(plainGlyphs);
+    if (fixedWidth) return lines.map(line => fit(line, fixedWidth)).join('\n');
     // Only the lines that changed are written, in one go, inside a synchronised update where the terminal supports it,
     // so the screen doesn't flicker and costs little. Never wider than the window, so nothing wraps.
     const next = lines.slice(0, tall - 1).map(line => fit(line, columns));
@@ -396,7 +438,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   // What the node itself says (built in): shown in the log, apart from what the screen already shows.
   const nodeSays = message => {
     if (/^(Mined block \d+|Mining\. Press Ctrl\+C|Running on |Press Ctrl\+C)/.test(message)) return;
-    if (/^No peers, mining paused/.test(message) || /^Peers found/.test(message)) return; // the screen has its own events
+    if (/^No peers, mining paused|^Peers found|^Loading the chain\.|^The chain is complete\./.test(message)) return; // the screen has its own events
     note('node', dim(`· ${message}`));
   };
   if (live) {
@@ -416,8 +458,8 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     if (state.error) console.error(state.error);
     else {
       const s = state.status;
-      console.log(`${stamp()}  ${s.network}  block ${s.height}  peers ${s.peers}  ${s.miningPaused || !s.peers ? (settling(s) ? 'finding peers' : minerOf(s) ? 'mining paused: no peers' : 'no peers') : s.synced === false ? 'catching up' : 'synced'}`);
-      for (const entry of state.log.slice(-5)) console.log(`${stamp(entry.ms)}  ${visible(entry.text)}`);
+      console.log(`${stamp()}  ${s.network}  block ${s.height}  peers ${s.peers}  ${s.loading ? 'loading the chain' : s.miningPaused || !s.peers ? (settling(s) ? 'finding peers' : minerOf(s) ? 'mining paused: no peers' : 'no peers') : s.synced === false ? 'catching up' : 'synced'}`);
+      for (const entry of state.log.slice(-5)) console.log(plainGlyphs(`${stamp(entry.ms)}  ${visible(entry.text)}`));
     }
     timers.push(setInterval(poll, 2000));
   }

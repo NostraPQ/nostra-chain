@@ -5,6 +5,7 @@ import { keyRules } from './chain.js';
 import { Refused } from './refused.js';
 import { HEADER_SIZE } from './block.js';
 import { maxBlockSizeOf, minFee } from './rules.js';
+import { CONTROL, RELEASE, applyControl, applyRelease, decodeBridgeItem, signaturesValid, startBlock } from './bridge.js';
 
 // These aren't rules of the blockchain. They only stop this node's queue being filled for free.
 export const MIN_FEE = minFee(PAYMENT_SIZE); // the testnet's lowest fee for a payment that carries its keys: 0.0013206 coins
@@ -25,6 +26,9 @@ const HOLD_AHEAD = 2n * BigInt(MAX_PER_SENDER); // counters up to this far past 
 // After each block, a node offers this many waiting payments again (the first of each sender's line, best fee first),
 // for nodes that missed one. Nodes that have it already turn it away at no cost.
 export const OFFER_AGAIN = 8;
+// Bridge items waiting at most. They are few: the next release batches and controls.
+export const MAX_BRIDGE = 16;
+const isBridge = item => item.kind === 'bridgeRelease' || item.kind === 'bridgeControl';
 
 // True if `a` pays less for each byte than `b`. Miners are paid by fee, but space is what a block runs out of.
 const cheaper = (a, b) => a.fee * BigInt(b.bytes.length) < b.fee * BigInt(a.bytes.length);
@@ -50,17 +54,19 @@ export class Queue {
     this.maxHeld = maxHeld;
     this.held = new Map(); // sender -> Map(counter -> { bytes, at })
     this.fresh = []; // held payments that went into the queue since takeFresh(), in order: to pass on
+    this.bridgeItems = new Map(); // id -> bridge item waiting (bridge.js)
   }
 
   get size() { return this.payments.size; }
   get heldCount() { return [...this.held.values()].reduce((sum, mine) => sum + mine.size, 0); }
-  get(id) { return this.payments.get(id); }
+  get(id) { return this.payments.get(id) ?? this.bridgeItems.get(id); }
   nextNonce(address) { return this.chain.account(address).nonce + BigInt(this.lines.get(address)?.length ?? 0); }
 
   // `checked` payments come from our own blocks or queue, so their signatures are already known to be good,
   // as long as the account's keys haven't changed since. Held payments of the same sender that can follow it go
   // in after it (takeFresh() gives them, to pass on).
   add(bytes, { checked = false } = {}) {
+    if (bytes[0] === RELEASE || bytes[0] === CONTROL) return this.addBridge(bytes);
     const payment = this.accept(bytes, { checked });
     this.promote(payment.from);
     return payment;
@@ -172,7 +178,83 @@ export class Queue {
 
   // The first waiting payment of each sender, best fee per byte first: offered again after a block (OFFER_AGAIN).
   firstInLines(count = OFFER_AGAIN) {
-    return [...this.lines.values()].map(line => line[0]).sort((a, b) => (cheaper(a, b) ? 1 : cheaper(b, a) ? -1 : 0)).slice(0, count);
+    const firsts = [...this.lines.values()].map(line => line[0]).sort((a, b) => (cheaper(a, b) ? 1 : cheaper(b, a) ? -1 : 0)).slice(0, count);
+    return [...this.bridgeItems.values(), ...firsts];
+  }
+
+  // Bridge items (bridge.js) have no sender, counter or fee. One waits here only if it is valid on top of the chain
+  // and the bridge items already waiting. Its signatures are checked once. At most MAX_BRIDGE wait.
+  addBridge(bytes) {
+    if (!this.chain.network.bridge) throw new Refused('This network has no bridge.', { cheat: true });
+    const item = decodeBridgeItem(Uint8Array.from(bytes), this.chain.network);
+    if (this.bridgeItems.has(item.id)) throw new Refused('This bridge item was already sent.');
+    if (this.bridgeItems.size >= MAX_BRIDGE) throw new Refused('Too many bridge items are waiting. Try again after the next block.');
+    const { taken, refused } = this.planBridge([...this.bridgeItems.values(), item]);
+    if (!taken.includes(item)) {
+      const error = refused.get(item) ?? new Refused('This bridge item can\'t go in the next block.');
+      if (error.cheat) error.badSignature = true; // counted against the node that sent it, like a bad payment
+      throw error;
+    }
+    this.bridgeItems.set(item.id, item);
+    return item;
+  }
+
+  // The bridge items that can go in the next block, in their order (controls first, by number; then releases, by
+  // first lock), and why each other one can't now.
+  planBridge(items = [...this.bridgeItems.values()]) {
+    const rule = this.chain.network.bridge;
+    const taken = [];
+    const refused = new Map();
+    const height = this.chain.tip.height + 1;
+    if (!rule || height < rule.from) {
+      for (const item of items) refused.set(item, new Refused('The bridge is not on yet.'));
+      return { taken, refused };
+    }
+    let state = startBlock(this.chain.bridge, height, rule).state;
+    const verify = item => item.verified ?? (item.verified = signaturesValid(item, rule));
+    const order = (a, b) => (a.kind !== b.kind ? (a.kind === 'bridgeControl' ? -1 : 1)
+      : a.kind === 'bridgeControl' ? a.sequence - b.sequence : a.first < b.first ? -1 : a.first > b.first ? 1 : 0);
+    let left = [...items].sort(order);
+    for (let progress = true; progress && left.length;) {
+      progress = false;
+      const still = [];
+      for (const item of left) {
+        try {
+          state = item.kind === 'bridgeRelease'
+            ? applyRelease(state, item, height, this.chain.network, { verify })
+            : applyControl(state, item, height, this.chain.network, { verify });
+          taken.push(item);
+          refused.delete(item);
+          progress = true;
+        } catch (error) {
+          if (!(error instanceof Refused)) throw error;
+          refused.set(item, error);
+          still.push(item);
+        }
+      }
+      left = still;
+    }
+    return { taken, refused };
+  }
+
+  // After the chain changes: keeps the bridge items that can still go in, with those back from a losing branch.
+  // Returns the ones back from a losing branch that wait again, to pass on.
+  refreshBridge(back = []) {
+    const all = new Map([...back.map(item => [item.id, item]), ...this.bridgeItems]);
+    const { taken } = this.planBridge([...all.values()]);
+    this.bridgeItems = new Map(taken.slice(0, MAX_BRIDGE).map(item => [item.id, item]));
+    return back.filter(item => this.bridgeItems.has(item.id));
+  }
+
+  pickBridge() {
+    const picked = [];
+    let room = this.room;
+    for (const item of this.planBridge().taken) {
+      if (item.bytes.length > room) break; // the rest must follow it, in order
+      picked.push(item);
+      room -= item.bytes.length;
+    }
+    return picked;
   }
 
   // The lowest fee that can go without leaving a gap: only the last payment of another sender.
@@ -190,6 +272,8 @@ export class Queue {
 
   // After the chain changes: keeps what's still possible, and takes back payments from a chain that lost.
   refresh(returned = []) {
+    const bridgeBack = returned.filter(isBridge);
+    returned = returned.filter(item => !isBridge(item));
     // Keys may have changed, so a payment refused before may be good now.
     this.refused.clear();
     const all = [...returned, ...this.payments.values()].sort((a, b) => (a.nonce < b.nonce ? -1 : a.nonce > b.nonce ? 1 : 0));
@@ -207,14 +291,14 @@ export class Queue {
     this.dropStale();
     for (const from of [...this.held.keys()]) this.promote(from);
     // To pass on: payments back from a losing chain, and held ones that went in.
-    return [...returned.filter(payment => this.payments.has(payment.id)), ...this.takeFresh()];
+    return [...this.refreshBridge(bridgeBack), ...returned.filter(payment => this.payments.has(payment.id)), ...this.takeFresh()];
   }
 
   // The best fees per byte that fit in one block, keeping each sender's payments in order.
   pick() {
     const lines = [...this.lines.values()].map(line => [...line]);
-    const picked = [];
-    let room = this.room;
+    const picked = this.pickBridge(); // bridge items first: they are few, and they pay no fee
+    let room = this.room - picked.reduce((sum, item) => sum + item.bytes.length, 0);
     while (lines.length) {
       const best = lines.reduce((top, line) => (cheaper(top[0], line[0]) ? line : top));
       const payment = best.shift();

@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-Version 1.0.1 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
+Version 1.1.0 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
 
 ## Mine
 
@@ -111,7 +111,7 @@ nostra node --reward 0x<your address>
 
 Anyone can see the address and its time, on the explorer and at `GET /api/nodes` of the seed node. Where your node is can't be seen there: the count keeps no IP address. Leave `--reward` out and your node announces nothing. Nodes older than 0.3.4 can't announce an address. On the mainnet the chain pays for blocks and for nothing else: a node that doesn't mine gets no reward from the chain, and `--reward` only announces an address.
 
-A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. Releases also carry checkpoints. For the testnet these are the ids of the blocks at heights 500, 1,000, 1,500, 2,000, 2,300, 3,110 and 3,350. The mainnet has one since 1.0.1, at block 170, and every later release adds one. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
+A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. Releases also carry checkpoints. For the testnet these are the ids of the blocks at heights 500, 1,000, 1,500, 2,000, 2,300, 3,110 and 3,350. The mainnet's newest is block 5,550, in 1.1.0, and every later release adds a newer one. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
 
 Without the installer, from this folder, the same is `node start.js --mine <address>` and `node wallet.js new`.
 
@@ -182,8 +182,9 @@ Press Ctrl+C in each window to stop. Blocks are saved in `data/local-<port>`, so
 ## The live mining screen
 
 A node started with `--mine` in a terminal draws a live screen: the Nostra mark, hashrate with a graph of the last 30
-minutes, height, peers, difficulty, whether it is synced or its mining is paused, the expected time to this node's
-next block at its share of the network, payments waiting, N earned and spendable, the next reward to unlock, a
+minutes, height, peers, difficulty, whether it is synced or its mining is paused, this miner's odds (from 1.1.0: the average time to a block, the chance
+in the next 24 hours and N a day, at its speed and today's difficulty, with `odds.js`, and its closest try and
+near-misses since 00:00 UTC, which stay on this computer), payments waiting, N earned and spendable, the next reward to unlock, a
 block being mined, the newest blocks sliding into the chain, and a log with the time of every block and event. Ctrl+C
 stops the node. With `--plain`, under systemd, or piped into a file, it prints plain log lines instead.
 
@@ -243,7 +244,7 @@ node start.js --network testnet --faucet faucet.json --mine $(node wallet.js add
 
 The mining can also happen on another computer, as long as the rewards go to the faucet's address. Each request gives 2 N. An address can ask once a day, and a visitor three times. IP addresses are never saved: they're scrambled with a random key, kept in memory for about a day, and forgotten when the node stops. The limit for each address survives a restart: the node reads from the chain which addresses had a gift in the last day.
 
-Behind a web server, such as Caddy, the faucet reads the visitor from the `X-Forwarded-For` header. Without that header, everyone shares the same three requests a day.
+Behind a web server, such as Caddy, start the node with `--trust-proxy`: the faucet and the API's limits then count each visitor by the address the web server writes in `X-Forwarded-For`. Without `--trust-proxy` that header is ignored, every request counts as this computer's, and everyone shares the same three requests a day.
 
 ## Options
 
@@ -254,6 +255,7 @@ Behind a web server, such as Caddy, the faucet reads the visitor from the `X-For
 | | `--api` | Where the API answers | 4210 (testnet 4310) |
 | | `--peer` | Another node: a port on this computer, or an address like `node.example.org:4200`. A node key can follow it, after `#`, to only talk to that node over a protected link, and only if it proves the key: `node.example.org:4200#<64 characters>`. A node shows its own as `nodeKey` in `GET /api/status`. Can be used more than once | the network's seed nodes |
 | | `--public` | Lets nodes on other computers connect | off |
+| | `--proxy` | Veil mode (through Tor): reaches other nodes only through a SOCKS5 proxy, like `socks5h://127.0.0.1:9050`. Names are looked up by the proxy. Not with `--public` | off |
 | | `--links` | Protected links between nodes: `prefer` uses one with every node that can and a plain link otherwise, `require` takes protected links only, `off` none | `prefer` |
 | | `--only-peers` | Talks only to the nodes given with `--peer` (or the seeds), and doesn't look for more | off |
 | | `--reserve` | The IP address of a known node: it always gets a place and is never pushed out. Can be used more than once. Nodes given with `--peer` by IP address get one too | none |
@@ -266,6 +268,7 @@ Behind a web server, such as Caddy, the faucet reads the visitor from the `X-For
 | | `--fill` | How many MB of each block this node's miner fills with payments, up to the network's 4 MB block size. Not a rule of blocks: other nodes take blocks up to 4 MB either way | 1 |
 | | `--faucet` | A wallet file whose N are given away | off |
 | | `--site` | A website that may read the API, like `https://nostra.sh` | none |
+| | `--trust-proxy` | The API is behind a web server on this computer that writes each visitor's address in `X-Forwarded-For`, as Caddy does, or nginx with `proxy_set_header X-Forwarded-For $remote_addr`. The limits then count each visitor. Without it the header is ignored | off |
 | | `--plain` | Log lines instead of the live screen when mining in a terminal | off |
 | | `--folder` | Where blocks are saved | `data/<network>-<port>` |
 | `wallet.js` | `--wallet`, `-w` | Which wallet, by its name | the default wallet |
@@ -283,33 +286,36 @@ If a node can't start, it says why in plain words: a Node.js older than 22, a po
 
 ## API
 
-Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100,000,000. Times are seconds since 1970. Errors look like `{ "error": "..." }`. Web pages can read it only from `localhost`, or from the website set with `--site`.
+Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100,000,000. Times are seconds since 1970. Errors look like `{ "error": "..." }`. Web pages can read it only from `localhost`, or from the website set with `--site`. A request that a web page sends (it has an `Origin` or `Sec-Fetch-Site` header) to `POST /api/payments`, `/api/keys`, `/api/bridge` or `/api/work` must be `application/json`, or it gets 415. `POST /api/faucet` wants `application/json` from everyone.
 
 | Request | Answer |
 |---|---|
-| `GET /api/status` | `{ network, genesis, height, tip, difficulty, peers, links, known, nodeKey, sync, synced, miningPaused, waiting, refusedTries, relayed, public, minFee, feePerKB, features, mining, uptime }`. `sync` is `{ work, best }`: this node's chain work and the most any peer reports, for the sync bar. `links` is `{ mode, protected, plain }`: how many of its connections are protected. `known` is how many addresses of other nodes it remembers, and `nodeKey` is the name of its node key. `relayed` is `{ in, out }`: blocks downloaded from peers and sent to peers since the start. `public` says whether other computers may connect. `mining` is `{ address, hashrate, average, history, threads, blocks, thisNode, earned, spendable, nextUnlock }` when the node mines, else `null`: `blocks` counts every block paying the address, `thisNode` the ones this node mined since it started, and `history` is the hashrate for each of the last 30 minutes. Blocks in `/api/blocks` this node mined have `thisNode: true`. `minFee` is the lowest fee for a payment with keys. `features` is `{ keyChange, keysOnce }` |
-| `GET /api/blocks?before=<height>&limit=20` | Newest first: `[{ height, id, time, miner, payments, size, difficulty, reward, took }]`, where `payments` is a count and `took` is the seconds since the block before |
+| `GET /api/status` | `{ network, genesis, height, tip, difficulty, peers, links, known, nodeKey, sync, synced, miningPaused, loading, waiting, refusedTries, relayed, public, veil, minFee, feePerKB, features, mining, uptime }`. `sync` is `{ work, best }`: this node's chain work and the most any peer reports, for the sync bar. `links` is `{ mode, protected, plain }`: how many of its connections are protected. `known` is how many addresses of other nodes it remembers, and `nodeKey` is the name of its node key. `relayed` is `{ in, out }`: blocks downloaded from peers and sent to peers since the start. `public` says whether other computers may connect, and `veil` whether this node reaches other nodes only through a proxy (Veil mode). On the mainnet and the testnet, `miningPaused` is true while the node has no other node, or still loads the chain (then `loading` is true too), whether or not it mines. `mining` is `{ address, hashrate, average, history, threads, mode, reward, best, blocks, thisNode, earned, spendable, nextUnlock }` when the node mines, else `null`. `mode` (from 1.1.0) is how it mines: `scrypt`, `RandomX, fast` or `RandomX, light`. `reward` is what the next block pays its miner, and `best` (from 1.1.0) is `{ day, closest, nearMisses }`: since 00:00 UTC, the closest try in percent of a block (`null` before the first) and the tries worth at least 0.1% of a block: `blocks` counts every block paying the address, `thisNode` the ones this node mined since it started, and `history` is the hashrate for each of the last 30 minutes. Blocks in `/api/blocks` this node mined have `thisNode: true`. `minFee` is the lowest fee for a payment with keys. `features` is `{ keyChange, keysOnce }` |
+| `GET /api/blocks?before=<height>&limit=20` | Newest first: `[{ height, id, time, miner, payments, size, difficulty, reward, took }]`, where `payments` is a count (with the bridge's items, from 1.1.0) and `took` is the seconds since the block before. The list in `/api/blocks/:heightOrId` has payments only |
 | `GET /api/blocks/:heightOrId` | The same, where `payments` is the list, plus `{ previous, paymentsHash, number }` |
 | `GET /api/payments/:id` | `{ id, kind, from, to, amount, fee, nonce, generation, height, time, confirmations }`. `kind` is `payment` or `keyChange`. `generation` is the key generation that signed it, once it's in a block. `height` and `time` are `null` while it waits |
 | `GET /api/payments?page=1&limit=20` | `{ total, waiting, payments }`, newest first |
 | `GET /api/signed/:id` | `{ payment: "<hex>" }`, exactly as it was signed, so anyone can check both signatures. Short forms also get `keys: { lattice, hash }`, the public keys that signed them |
 | `GET /api/accounts?page=1&limit=20` | `{ total, accounts: [{ address, balance, payments, mined }] }`, biggest balance first |
-| `GET /api/accounts/:address` | `{ address, balance, spendable, nonce, nextNonce, keysStored, generation, keyChangeWaiting, refusedTries, payments, count, sent, mined, balances }`. `sent` is every amount this address has paid out in blocks, added up, fees not counted. `payments` holds the newest 50, waiting ones first. `refusedTries` is the number of payments from this address that this node refused because they didn't have two valid signatures (see "Refused tries"). Once `keysStored` is true, sign the short form |
+| `GET /api/accounts/:address` | `{ address, balance, spendable, nonce, nextNonce, keysStored, generation, keyChangeWaiting, refusedTries, lastSent, payments, count, sent, mined, balances }`. `lastSent` (from 1.1.0) is the newest payment or key change this address sent that is in a block, in the same form as `payments`, also when it is older than the 50 there, or `null`. `sent` is every amount this address has paid out in blocks, added up, fees not counted. `payments` holds the newest 50, waiting ones first. `refusedTries` is the number of payments from this address that this node refused because they didn't have two valid signatures (see "Refused tries"). Once `keysStored` is true, sign the short form |
 | `GET /api/stats` | Mining power, block time, miners and totals for the explorer |
 | `GET /api/charts/day` | Points for the explorer's charts. Also `week` and `all` |
 | `GET /api/search?q=` | Blocks, payments and addresses that match |
 | `POST /api/payments` | Send `{ "payment": "<hex>" }`. Answers `{ id }` |
 | `POST /api/keys` | Send `{ "change": "<hex>" }`, a signed key change. Answers `{ id, generation }` |
 | `GET /api/network` | `{ name, id, prefix, blockTime, mining, reward, fees, signatures, unit, blockSize, settled, features, version }`, written for people. `settled` is `{ usual, large }`: the confirmations after which an app may call a payment settled. On the testnet that is 7, and 30 for a large amount. On mainnet's rules it is 100 for every amount. A network that burns part of its block reward also has `burn`, and one with a reserve has `reserve` |
-| `GET /api/supply` | `{ height, mined, burned, waiting, circulating, reserve, total }`. `mined` is every reward paid to a miner so far. `burned` is the part of the block rewards that was paid to nobody: it's in none of the other numbers. `waiting` is rewards and fees too new to spend, and `circulating` is the rest of `mined`. `reserve` is `{ set, claimed, left }`. `total` is everything that exists now: `mined` plus the reserve. A network whose rewards end also has `limit`: the whole reward schedule plus the reserve, the most that could ever exist. On the testnet `burned` is `0` and there's no `limit` |
+| `GET /api/supply` | `{ height, mined, burned, waiting, circulating, reserve, total }`. `mined` is every reward paid to a miner so far. `burned` is the part of the block rewards that was paid to nobody: it's in none of the other numbers. `waiting` is rewards and fees too new to spend, and `circulating` is the rest of `mined`, plus what the bridge paid out: every balance added up. `reserve` is `{ set, claimed, left }`, and with the bridge rule (the mainnet, from 1.1.0) `{ set, claimed, pending, left, voided }`: what holders were paid, what waits its 30 blocks, what is left, and what resumes gave back. `total` is everything that exists now: `mined` plus the reserve. A network whose rewards end also has `limit`: the whole reward schedule plus the reserve, the most that could ever exist. On the testnet `burned` is `0` and there's no `limit` |
+| `GET /api/bridge` | On a network with the bridge rule (the mainnet, from 1.1.0), else 404. `{ height, active, from, closeHeight, setId, signers, threshold, pause, resume, source, wait, next, credited, paused, controls, window, reserve, pending }`. `active` says whether the next block may hold bridge items. `signers` is the sha256 of each signer's two public keys. `next` is the next lock to release and `credited` the first one not paid. `window` is `{ blocks, limit, used }`: the most that may be released in any 1,440 blocks in a row, and how much the newest ones used. `pending` lists the batches that wait their 30 blocks |
+| `GET /api/bridge/releases?from=<lock>&limit=100` | `{ credited, next, paused, batches, controls }`: every release batch in the chain from that lock on, with its height, signers and entries, each `paid`, `pending` or `voided`, and every pause and resume. `?limit=` counts batches (100 normally, 1,000 at most). A bridge payout raises the address's balance but doesn't show in its `payments`: it is listed here |
+| `POST /api/bridge` | Send `{ "item": "<hex>" }`, a signed release batch, pause or resume. Answers `{ id }`. Refused before the rule's first block |
 | `GET /api/reorgs` | For the alarm (`check.js`): `{ since, limit, checkpoint, now, tipSince, tip, reorgs, refused }`. `reorgs` is every branch change this node made since it started, newest last, 50 at most: `{ time, depth, from, left, tip, height }`. `refused` is branches with more work it did not follow, because they would rewrite more blocks than `limit` or a checkpoint: `{ first, time, depth, from, tip, height, ahead, checkpoint }`. `limit` holds once the node has caught up, and `tipSince` is when it got its newest block |
 | `GET /api/miners?from=<time>&to=<time>` | Blocks found by each address between two times, in seconds since 1970, for a leaderboard: `from` counts, `to` doesn't, at most 35 days apart. `{ from, to, blocks, total, miners }`. Each of `miners` is `{ address, blocks, earned, first, last }`: `earned` is rewards and fees of those blocks, `first` and `last` are the times of its first and last block in the range. It goes by the time written in each block of the best chain. Most blocks first; with the same number, the address that reached it first. `blocks` and `total` count every block and address in the range, also when `?limit=` cuts the list (200 rows normally, 1,000 at most) |
 | `GET /api/nodes` | Only on a node started with `--count-nodes` (404 otherwise). `{ updated, needed, from, online, others, total, qualified, nodes }`. `from` is the moment the count starts or started, in seconds since 1970, or `null` when the node was started without `--count-from`. Each of `nodes` is `{ address, version, firstSeen, lastSeen, seconds, hours, longest, online, qualified, qualifiedAt }`: a reward address a node announced, the seconds it counted (`hours` is the same, rounded down to one decimal), its longest run in seconds, and when it reached `needed` seconds. Those that reached it come first, in the order they reached it, then the rest by time counted. `others` is the number of connected nodes that announced no address. `?limit=` gives up to 1,000 rows (200 normally). No IP address is kept or shown |
-| `GET /api/work?miner=<address>` | `{ header, target }` as hex, so a web page can mine one block. Change only the last 8 bytes of the header |
+| `GET /api/work?miner=<address>` | `{ header, target, algorithm }`, hex, so a web page can mine one block. Change only the last 8 bytes of the header. `algorithm` is `scrypt`, or from the RandomX switch (1.1.0) `randomx`, with the `key` to hash with |
 | `POST /api/work` | Send `{ "header": "<hex>" }`. Answers `{ height, id }`. The node adds the payments itself |
 | `POST /api/faucet` | Send `{ "address": "0x..." }` as `application/json`. Answers `{ id, amount }` |
 
-A visitor can ask for work 120 times a minute, and send it 20 times. Mining hashes the header with `scrypt` (N=4096, r=8, p=1), using the header as both password and salt. The result must be at or below the target.
+A visitor can ask for work 120 times a minute, and send it 20 times. Mining hashes the header with `scrypt` (N=4096, r=8, p=1), using the header as both password and salt, and from the RandomX switch with RandomX and the `key` (docs/protocol.md, section 4). The result must be at or below the target.
 
 To make a payment in a web page, use `signPayment` in `payment.js` with the account's `nextNonce`, and add `from: <address>` once `keysStored` is true. For a key change, use `signKeyChange`. Neither needs Node features.
 
@@ -385,18 +391,18 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `stats.js` | Numbers for the explorer: charts, search, account and miner lists |
 | `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, the encrypted key backup that wallet files from before 0.3.1 use, and the QR code, the same as the wallet app's |
 
-Run the tests with `npm test` in the top folder: 269 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
+Run the tests with `npm test` in the top folder: 356 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
 
 ## Versions
 
-Every payment and every block starts with a version number. Blocks are on 1, payments on 1 to 4. Nodes refuse numbers they don't know, so a later version can add things like smart contracts without old nodes misreading them.
+Every payment and every block starts with a version number. Blocks are on 1, payments on 1 to 4, and the bridge rule's items on 5 and 6 (from 1.1.0, on a network with a bridge). Nodes refuse numbers they don't know, so a later version can add things like smart contracts without old nodes misreading them.
 
 ## Limits
 
-- With few miners, someone could rent enough computers to rewrite recent blocks. Blocks up to the newest checkpoint are safe from that; newer ones are not. The mainnet's newest checkpoint is block 170, and only nodes on 1.0.1 or later have it.
+- With few miners, someone could rent enough computers to rewrite recent blocks. Blocks up to the newest checkpoint can't be rewritten that way; newer ones can. The mainnet's newest checkpoint is block 5,550, and only nodes on 1.1.0 or later have it.
 - Links between two nodes that both run 1.0.0 or later are encrypted (X25519 and ML-KEM-768 together). Links to older nodes are not. A node that breaks a rule is banned for a day.
-- Two public nodes that dial each other at the same moment can both drop their connection, and try again ten minutes later. Until then they reach each other through other nodes. The fix comes with 1.0.2.
 - A serious break of SHA-256 would hurt this blockchain, like most others.
+- The bridge rule can't see Robinhood Chain. If 6 of its 8 signers sign a wrong batch, it pays it, up to the daily limit, unless 2 signers pause it during its 30-block wait.
 - If most miners leave at once, a block that comes 20 minutes or more after the last one needs half the work, and half again for every 10 minutes more. So the chain keeps moving while the difficulty catches up.
 - A node keeps every balance and payment record in memory, and reads all its blocks again when it starts.
 - A block on a losing branch waits in memory, not on disk, until its branch wins.

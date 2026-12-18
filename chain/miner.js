@@ -1,4 +1,5 @@
 // Looks for new blocks in separate threads, so the node can keep working.
+import { totalmem } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { encodeHeader, paymentsHash } from './block.js';
 import { concat } from './bytes.js';
@@ -6,14 +7,20 @@ import { Refused } from './refused.js';
 
 const REFRESH = 10_000; // new payments and a new time, in milliseconds
 const QUIET = 15_000; // at start, no "mining paused" message while the first peers connect
+const LOADING_QUIET = 3_000; // ... and no "loading the chain" for a node that is up to date and catches up at once
 const MINUTES = 30; // how much hashrate history to keep, one number a minute
 const KEEP_MINED = 100_000; // how many ids of blocks this node mined to remember
+const dayOf = time => new Date(time).toISOString().slice(0, 10); // the UTC date
 
 export class Miner {
-  // `paused()`: true while mining should wait, like when the node has no other node to talk to on a public network.
+  // `paused()`: why mining should wait, or false: 'peers' when the node has no other node to talk to on a public network,
+  // 'loading' while it is still loading the chain (node.js).
   // `behind()`: true while the node still has blocks to fetch from another node.
-  constructor({ chain, queue, address, threads = 1, log = () => {}, paused = () => false, behind = () => false }) {
-    Object.assign(this, { chain, queue, address, log, paused, behind });
+  // `fast`: RandomX in fast mode (a 2,080 MiB dataset), by default on a computer with 4 GiB of memory or more.
+  constructor({ chain, queue, address, threads = 1, log = () => {}, paused = () => false, behind = () => false, now = Date.now, fast = totalmem() >= 4 * 2 ** 30 }) {
+    Object.assign(this, { chain, queue, address, log, paused, behind, now, fast });
+    this.mode = null; // how it mines: 'scrypt', 'RandomX' (starting), then 'RandomX, fast' or 'RandomX, light' (from its threads)
+    this.today = { day: dayOf(now()), closest: null, nearMisses: 0 }; // "best try" since 00:00 UTC (odds.js), on this computer only
     this.waiting = false;
     this.job = new Int32Array(new SharedArrayBuffer(4)); // threads stop as soon as this number changes
     this.tries = new BigInt64Array(new SharedArrayBuffer(8)); // every try of every thread, for the hashrate
@@ -31,7 +38,7 @@ export class Miner {
     this.minuteTimer.unref?.();
     this.workers = Array.from({ length: threads }, (_, index) => {
       const worker = new Worker(new URL('./miner-thread.js', import.meta.url), { workerData: { job: this.job, tries: this.tries, index } });
-      worker.on('message', found => this.found(found));
+      worker.on('message', message => (message.mode ? (this.mode = message.mode) : message.header ? this.found(message) : this.tried(message.worth, { near: message.near })));
       worker.on('error', error => { throw error; });
       return worker;
     });
@@ -58,17 +65,20 @@ export class Miner {
   update() {
     const { chain } = this;
     if (this.closed) return;
-    if (this.paused()) {
+    const why = this.paused(); // 'peers', 'loading' (the chain isn't all here yet), or false
+    if (why) {
       Atomics.add(this.job, 0, 1); // threads stop
-      // Right after the start, peers are still connecting: wait a little before saying so (not once it has mined).
-      if (!this.announced && (this.hasMined || Date.now() - this.started >= QUIET)) {
-        this.log('No peers, mining paused. It starts again when another node connects.');
-        this.announced = true;
+      // Right after the start, peers are still connecting and a node that is up to date catches up in a second: wait a
+      // little before saying so (not once it has mined).
+      const quiet = why === 'loading' ? LOADING_QUIET : QUIET;
+      if (this.announced !== why && (this.hasMined || Date.now() - this.started >= quiet)) {
+        this.log(why === 'loading' ? 'Loading the chain. Mining starts when it is complete.' : 'No peers, mining paused. It starts again when another node connects.');
+        this.announced = why;
       }
-      this.waiting = true;
+      this.waiting = why;
       return;
     }
-    if (this.announced) this.log('Peers found, mining again.');
+    if (this.announced) this.log(this.announced === 'loading' ? 'The chain is complete. Mining now.' : 'Peers found, mining again.');
     this.waiting = false;
     this.announced = false;
     this.hasMined = true;
@@ -84,10 +94,30 @@ export class Miner {
     });
     this.body = body;
     const job = Atomics.add(this.job, 0, 1) + 1;
-    for (const worker of this.workers) worker.postMessage({ job, header, target: chain.nextTarget(chain.tip, time) });
+    const switched = chain.network.randomx;
+    const key = switched && chain.tip.height + 1 >= switched.from ? chain.keyFor(chain.tip.height + 1, chain.tip) : null;
+    // The work this job needs, said at once; the threads add 'fast' or 'light' when they start (a fast dataset takes seconds to build).
+    if (!key) this.mode = 'scrypt';
+    else if (!this.mode?.startsWith('RandomX')) this.mode = 'RandomX';
+    for (const worker of this.workers) worker.postMessage({ job, header, target: chain.nextTarget(chain.tip, time), key, fast: this.fast, threads: this.workers.length });
   }
 
-  found({ job, header }) {
+  // A try a thread reported (odds.js `tryWorth`): a closer one, a near-miss (worth at least 0.1% of a block) or a block.
+  // Keeps the closest of the day and counts the near-misses, from 00:00 UTC.
+  tried(worth, { near = false, block = false } = {}) {
+    const day = dayOf(this.now());
+    if (day !== this.today.day) this.today = { day, closest: null, nearMisses: 0 };
+    this.today.closest = Math.max(this.today.closest ?? 0, worth);
+    if (near && !block) this.today.nearMisses++;
+  }
+
+  best() {
+    const day = dayOf(this.now());
+    return day === this.today.day ? { ...this.today } : { day, closest: null, nearMisses: 0 };
+  }
+
+  found({ job, header, worth }) {
+    if (worth !== undefined) this.tried(worth, { block: true });
     if (this.closed || job !== Atomics.load(this.job, 0)) return; // too late, we moved on
     try {
       const { height, id } = this.chain.add(concat(header, this.body)); // the node calls update() when this changes the chain

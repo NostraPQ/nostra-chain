@@ -17,7 +17,9 @@ export class Work {
 
   give(miner) {
     const { chain } = this;
-    if (this.paused()) throw new Refused('No peers, mining paused. This node has no other node to talk to, so a block mined now could end up on a branch of its own.');
+    const why = this.paused();
+    if (why === 'loading') throw new Refused('This node is still loading the chain. Mining starts when it is complete.');
+    if (why) throw new Refused('No peers, mining paused. This node has no other node to talk to, so a block mined now could end up on a branch of its own.');
     const now = chain.now();
     if (this.tip !== chain.tip) {
       this.tip = chain.tip;
@@ -31,10 +33,12 @@ export class Work {
       if (this.bodies.size > MAX_KEPT) this.bodies.delete(this.bodies.keys().next().value);
     }
     const time = Math.max(now, chain.earliestTime(chain.tip));
-    const header = encodeHeader({
-      height: chain.tip.height + 1, previous: chain.tip.id, payments: this.latest.payments, miner, time, nonce: 0,
-    });
-    return { header, target: chain.nextTarget(chain.tip, time) };
+    const height = chain.tip.height + 1;
+    const header = encodeHeader({ height, previous: chain.tip.id, payments: this.latest.payments, miner, time, nonce: 0 });
+    // Past the network's RandomX switch, the page needs the key too (randomx.js); before it, null: scrypt.
+    const switched = chain.network.randomx;
+    const key = switched && height >= switched.from ? chain.keyFor(height, chain.tip) : null;
+    return { header, target: chain.nextTarget(chain.tip, time), key };
   }
 
   take(bytes) {

@@ -54,18 +54,23 @@ export function nextTarget(network, parent, time) {
 }
 
 // `difficultyBlocks`: how many blocks it looks at. `longestWait`: a wait counts as at most this many block times.
-function steadyTarget({ blockSeconds, easiest, difficultyBlocks = DIFFICULTY_BLOCKS, longestWait = LONGEST_WAIT }, parent) {
+// From a RandomX switch (rules.js `randomxFrom`) the difficulty starts again: only blocks from the switch on count, and the
+// missing ones count as on time at RandomX's starting difficulty. It may still fall to the network's easiest from there.
+function steadyTarget({ blockSeconds, easiest, difficultyBlocks = DIFFICULTY_BLOCKS, longestWait = LONGEST_WAIT, randomx = null }, parent) {
   const LONGEST = BigInt(longestWait);
+  const switched = randomx !== null && parent.height + 1 >= randomx.from;
+  const first = switched ? randomx.from : 1;
+  const start = switched ? randomx.start : easiest; // the target the missing blocks count with
   const blocks = []; // newest first, and one extra to know when the oldest began
-  for (let block = parent; block.height > 0 && blocks.length <= difficultyBlocks; block = block.parent) blocks.push(block);
-  if (blocks.length < 2) return easiest;
+  for (let block = parent; block.height >= first && blocks.length <= difficultyBlocks; block = block.parent) blocks.push(block);
+  if (blocks.length < 2) return start;
 
   // Until there are enough blocks, the missing ones count as on time, with the starting difficulty.
   const onTime = BigInt(blockSeconds);
   const missing = BigInt(difficultyBlocks - blocks.length + 1);
   let weight = missing;
   let seconds = (onTime * missing * (missing + 1n)) / 2n;
-  let work = workOf(easiest) * missing;
+  let work = workOf(start) * missing;
   let before = blocks.pop().time;
   for (const { time, difficulty } of blocks.reverse()) {
     const ended = Math.max(time, before + 1); // a clock that goes back can't undo time that was counted

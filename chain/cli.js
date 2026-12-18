@@ -31,6 +31,7 @@ Options for mine and node
   --threads <n>           mining threads (default: all cores but one)
   --plain                 log lines and a status line, no live screen
   --public                let other nodes connect in (open port ${network.port})
+  --proxy <url>           Veil mode, through Tor: socks5h://127.0.0.1:9050
   --places <n>            how many nodes may connect in (default 64)
   --fill <MB>             how full this node mines its blocks (default 1)
 ${kindOf(network) === 'test' ? '  --reward <0x...>        announce an address for node rewards\n' : ''}  --peer <host:port>      a node to join (default: ${seedText(network.seeds)})
@@ -87,13 +88,16 @@ export const statusLine = (status, now = new Date()) => {
   const time = now.toTimeString().slice(0, 8);
   const m = status.mining;
   const work = status.sync && BigInt(status.sync.best || 0) > 0n ? Number((BigInt(status.sync.work) * 1000n) / BigInt(status.sync.best)) / 10 : null;
-  const state = m && status.miningPaused ? 'mining paused, no peers'
+  const state = m && status.miningPaused && status.loading ? `loading the chain${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`
+    : m && status.miningPaused ? 'mining paused, no peers'
     : !status.peers ? 'no peers yet'
     : status.synced === false ? `syncing${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`
     : 'synced';
   const parts = [`#${Number(status.height ?? 0).toLocaleString('en-GB')}`, state, `peers ${status.peers ?? 0}`];
   // While syncing, blocks mined on the old tip are counted for a moment and then dropped: show no count until synced.
-  if (m) parts.push(rate(m.hashrate), ...(state.startsWith('syncing') ? ['found: once synced']
+  // While loading the chain, the miner waits, so there is nothing to count yet.
+  if (m && state.startsWith('loading')) parts.push('mining starts when it is complete');
+  else if (m) parts.push(rate(m.hashrate), ...(state.startsWith('syncing') ? ['found: once synced']
     : [`found ${m.thisNode ?? 0}`, ...(m.earned !== undefined ? [`earned ${coins(m.earned)} N`] : [])]));
   parts.push(`up ${span(status.uptime ?? 0)}`);
   return `${time}  ${light(parts.join('  '))}`;

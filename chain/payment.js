@@ -21,6 +21,7 @@ import { decodeAddress, encodeAddress } from './address.js';
 import { concat, fromHex, fromNumber, text, toHex, toNumber } from './bytes.js';
 import { Refused } from './refused.js';
 import { genesisOf } from './rules.js';
+import { bridgeSizeAt, decodeBridgeItem } from './bridge.js';
 
 const LATTICE_KEY = 1952;
 const HASH_KEY = 32;
@@ -46,6 +47,9 @@ export const SHORT_PAYMENT_SIZE = FORMS[2].size; // 11,258 bytes, keys on chain
 export const MAX_PAYMENT_SIZE = Math.max(...Object.values(FORMS).map(form => form.size));
 export const MIN_PAYMENT_SIZE = Math.min(...Object.values(FORMS).map(form => form.size));
 export const sizeOf = version => (Object.hasOwn(FORMS, version) ? FORMS[version].size : undefined);
+// The size of whatever starts at `at` in a block body: a payment (forms 1–4) or, on a network with a bridge, a
+// bridge item (forms 5 and 6, whose size depends on their count of locks or their action).
+export const sizeAt = (body, at, network) => sizeOf(body[at]) ?? bridgeSizeAt(body, at, network);
 
 export function createKeys(latticeSeed, hashSeed) {
   return { lattice: ml_dsa65.keygen(latticeSeed), hash: slh_dsa_sha2_128s.keygen(hashSeed) };
@@ -158,9 +162,10 @@ export const checkSignatures = (payment, network, keys) => checkLattice(payment,
 export function decodePayments(body, network) {
   const payments = [];
   for (let at = 0; at < body.length;) {
-    const size = sizeOf(body[at]);
+    const size = sizeAt(body, at, network);
     if (!size || at + size > body.length) throw new Refused('A payment in this block has an unknown version or the wrong size.', { cheat: true });
-    payments.push(decodePayment(body.subarray(at, at + size), network));
+    const bytes = body.subarray(at, at + size);
+    payments.push(sizeOf(body[at]) ? decodePayment(bytes, network) : decodeBridgeItem(bytes, network));
     at += size;
   }
   return payments;

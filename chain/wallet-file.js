@@ -2,11 +2,16 @@
 //   the wallet file (vault.js), made from 24 words, the same as the wallet app's. New wallets are this kind.
 //   the first terminal wallet file (before 0.3.1): `backup` holds the first keys, and after each key change the new
 //   keys are added to `later`, so generation 1 is later[0]. It still works, but has no 24 words.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
+import { ml_dsa65 } from '../vendor/post-quantum/ml-dsa.js';
+import { slh_dsa_sha2_128s } from '../vendor/post-quantum/slh-dsa.js';
 import { importBackup } from './backup.js';
-import { keysFor } from './phrase.js';
+import { keysAddress } from './payment.js';
+import { addressFor, keysFor } from './phrase.js';
 import { isVault, openVault } from './vault.js';
 
 const RUN = process.env.NOSTRA_LAUNCHER ? 'nostra wallet' : 'node wallet.js';
@@ -52,12 +57,38 @@ export function keyListProblem(wallet, network, generation, changing = false) {
   return `This wallet file is from before 0.3.1. Its key changes are kept for the testnet only, so on ${network.name} it ${changing ? "can't change keys" : "can't sign for an account whose keys were changed"}. Make a 24-word wallet for it: ${RUN} new`;
 }
 
+// The address in a wallet file stands outside the lock: the lock only says the address is the one the file's MAKER
+// wrote. It must be the one the keys inside make, or the wallet would show one account (someone else's) and its words or
+// keys would be another's. Always the FIRST keys' address (generation 0), also after a key change. Public keys are worked
+// out again from the secret ones, never taken from the file.
+const equal = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+export const NOT_ITS_OWN = "This wallet file's keys don't make the address it names. Don't use it, and don't send anything to that address: the file was changed, or it was made to look like a wallet that isn't yours.";
+export function checkOwn(wallet, secret) {
+  const own = secret.kind === 'phrase' ? addressFor(secret.entropy)
+    : equal(ml_dsa65.getPublicKey(secret.keys.lattice.secretKey), secret.keys.lattice.publicKey)
+      && equal(slh_dsa_sha2_128s.getPublicKey(secret.keys.hash.secretKey), secret.keys.hash.publicKey) && keysAddress(secret.keys);
+  if (own !== wallet.address) { secret.entropy?.fill(0); throw new Error(NOT_ITS_OWN); }
+  return secret;
+}
+
+// Wallet files this program has seen open with their password, by the SHA-256 of their bytes, in a list beside them
+// (.checked-wallets). A file made here, or checked once, isn't asked about again; a file that changes is checked again.
+const listOf = file => join(dirname(resolve(file)), '.checked-wallets');
+const sumOf = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+export function isChecked(file) {
+  try { return readFileSync(listOf(file), 'utf8').split('\n').includes(sumOf(file)); } catch { return false; }
+}
+export function markChecked(file) {
+  try { if (!isChecked(file)) appendFileSync(listOf(file), `${sumOf(file)}\n`, { mode: 0o600 }); } catch { /* checked again next time */ }
+}
+
 // The keys for a key generation (0 until the first key change). With the 24-word kind, every generation comes from
-// the same words.
+// the same words. The file's address is checked against the keys inside first (checkOwn).
 export async function openWallet(file, generation = 0, password) {
   const wallet = readWallet(file);
   if (isVault(wallet)) {
-    const secret = await openVault(wallet, password ?? await askPassword('Password: '));
+    const secret = checkOwn(wallet, await openVault(wallet, password ?? await askPassword('Password: ')));
+    markChecked(file);
     if (secret.kind === 'phrase') {
       try { return keysFor(secret.entropy, generation); } finally { secret.entropy.fill(0); }
     }
@@ -66,7 +97,11 @@ export async function openWallet(file, generation = 0, password) {
   }
   const backup = backupFor(wallet, generation);
   if (!backup) throw new Error(`This wallet file doesn't have the keys for key generation ${generation}. Use the file from the latest key change.`);
-  return importBackup(JSON.stringify(backup), password ?? await askPassword('Password: '));
+  const word = password ?? await askPassword('Password: ');
+  // The address is the first keys' own, also after a key change.
+  const { keys: first } = checkOwn(wallet, { kind: 'keys', keys: await importBackup(JSON.stringify(backupFor(wallet, 0)), word) });
+  markChecked(file);
+  return generation === 0 ? first : importBackup(JSON.stringify(backup), word);
 }
 
 // Writes the whole file again, so a crash leaves either the old file or the new one.

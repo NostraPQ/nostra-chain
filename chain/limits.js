@@ -35,10 +35,13 @@ export class Limits {
   }
 }
 
-// The API only listens on this computer, so a visitor from outside comes through a web server, which adds
-// their address at the end. Anything before that was written by the visitor and can't be trusted.
-export function visitor(request) {
-  const ip = request.headers['x-forwarded-for']?.split(',').at(-1).trim();
+// The API only listens on this computer, so a visitor from outside comes through a web server on it, which adds their
+// address at the end of X-Forwarded-For. Anything before that was written by the visitor and can't be trusted. The
+// header counts only with `trustProxy` (--trust-proxy), set by an operator whose web server writes it: without such a
+// server, a program or a page on this computer could write any address there and get a fresh limit every time.
+// Without it, every request is this computer's.
+export function visitor(request, trustProxy = false) {
+  const ip = trustProxy ? request.headers['x-forwarded-for']?.split(',').at(-1).trim() : undefined;
   return `visitor ${isIP(ip) ? home(ip) : 'on this computer'}`;
 }
 

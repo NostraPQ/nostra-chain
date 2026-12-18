@@ -5,7 +5,7 @@
 import { createHash, scryptSync } from 'node:crypto';
 import { decodeAddress, encodeAddress } from './address.js';
 import { concat, fromHex, fromNumber, text, toHex, toNumber } from './bytes.js';
-import { decodePayments, sizeOf } from './payment.js';
+import { decodePayments, sizeAt } from './payment.js';
 import { Refused } from './refused.js';
 import { genesisOf, maxBlockSizeOf, SCRYPT } from './rules.js';
 
@@ -41,16 +41,16 @@ export function decodeHeader(bytes) {
 }
 
 // True if the payments, each sized by its version byte, fill the body exactly.
-function fits(body) {
+function fits(body, network) {
   let at = 0;
-  while (at < body.length) at += sizeOf(body[at]) ?? Infinity;
+  while (at < body.length) at += sizeAt(body, at, network) ?? Infinity;
   return at === body.length;
 }
 
 // Checks the size and that the payments belong to this header, before reading each payment.
 export function decodeBlock(bytes, network) {
   const body = bytes.subarray(HEADER_SIZE);
-  if (bytes.length < HEADER_SIZE || bytes.length > maxBlockSizeOf(network) || !fits(body)) {
+  if (bytes.length < HEADER_SIZE || bytes.length > maxBlockSizeOf(network) || !fits(body, network)) {
     throw new Refused('This block has the wrong size.', { cheat: true });
   }
   const header = decodeHeader(bytes.subarray(0, HEADER_SIZE));

@@ -12,6 +12,7 @@ import { decodeAddress } from './address.js';
 import { startNode } from './node.js';
 import { QUICK, SEASON } from './nodes.js';
 import { readPeer } from './peers.js';
+import { readProxy } from './socks.js';
 import { leaveScreen, splash, startScreen, wantsScreen } from './screen.js';
 import { DEFAULT_NETWORK, maxBlockSizeOf, NETWORKS } from './rules.js';
 import { openWallet, readWallet } from './wallet-file.js';
@@ -34,6 +35,7 @@ try {
     links: { type: 'string' }, // protected links between nodes: prefer (with every node that can), require (only those), or off
     'only-peers': { type: 'boolean', default: false }, // talk to the nodes given with --peer (or the seeds) and no others: don't look for more
     public: { type: 'boolean', default: false }, // lets nodes on other computers connect
+    proxy: { type: 'string' }, // reach other nodes through a SOCKS5 proxy such as Tor, like socks5h://127.0.0.1:9050. Off unless given
     reserve: { type: 'string', multiple: true, default: [] }, // the IP address of a known node: it always gets a place
     places: { type: 'string', default: '64' }, // how many nodes may connect in at once
     fill: { type: 'string', default: '1' }, // MB of a block this node's miner fills, up to the network's block size
@@ -45,6 +47,7 @@ try {
     threads: { type: 'string', default: String(Math.max(1, availableParallelism() - 1)) }, // all cores but one
     faucet: { type: 'string' }, // a wallet file whose coins are given away
     site: { type: 'string' }, // a website that may read the API, like https://nostra.sh
+    'trust-proxy': { type: 'boolean', default: false }, // the API is behind a web server that writes each visitor's address in X-Forwarded-For
     plain: { type: 'boolean', default: false }, // log lines instead of the live screen when mining
   },
   });
@@ -124,6 +127,8 @@ try {
     countFrom = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(values['count-from']) ? Date.parse(values['count-from']) : NaN;
     if (!(countFrom > 0)) throw new Error("The time after --count-from isn't right. Write it like 2026-12-10T05:00:00Z.");
   }
+  const proxy = values.proxy === undefined ? null : readProxy(values.proxy);
+  if (proxy && values.public) throw new Error('--proxy and --public do not go together: a node that hides behind a proxy cannot also accept other nodes.');
   for (const address of values.reserve) if (!isIP(address)) throw new Error('--reserve must be an IP address, like 203.0.113.7.');
   if (values.links && !['off', 'prefer', 'require'].includes(values.links)) throw new Error('--links must be prefer, require or off.');
   const peers = values.peer.length ? values.peer : network.seeds ?? []; // the network's own seed nodes, when no --peer is given
@@ -142,6 +147,7 @@ try {
     peers: peers.map(peer => readPeer(peer) && peer),
     folder,
     open: values.public,
+    proxy,
     ...(values.links && { links: values.links }),
     find: Boolean(network.seeds?.length) && !values['only-peers'], // on a public network a node looks for more nodes than its seeds
     reserve,
@@ -151,11 +157,13 @@ try {
     countNodes: values['count-nodes'] && { ...(values.network === 'testnet' ? SEASON : QUICK), from: countFrom },
     faucet: values.faucet && await openWallet(values.faucet),
     site: values.site,
+    trustProxy: values['trust-proxy'],
     threads,
     fill,
   });
   if (!showScreen) console.log(banner({ network, version: VERSION, address: values.mine, reward: values.reward, threads, port, api, folder, public: values.public }));
   log(`Running on ${network.name} at block ${node.chain.tip.height}. API on port ${api}.`);
+  if (proxy) log(`Veil mode on: this node reaches other nodes only through ${proxy.host}:${proxy.port}. They do not see your home address. Your reward address and the blocks you mine stay public.`);
   if (values.public) log(`Other nodes can connect on port ${port}. Open it in your router or firewall.`);
   else if (values.network !== 'local') log(`Outgoing connections only. To accept other nodes: --public, port ${port}.`);
   if (node.peers.links === 'off') log('Protected links are off: this node talks to other nodes without encryption.');
@@ -185,7 +193,7 @@ try {
     if (told) return;
     told = true;
     const host = readPeer(peers[0]).host;
-    const online = isIP(host) || await lookup(host).then(() => true, () => false);
+    const online = isIP(host) || proxy || await lookup(host).then(() => true, () => false);
     const who = peers.length > 1 ? `None of the ${peers.length} nodes this node dials answers yet` : `${peers[0]} doesn't answer yet`;
     log(online ? `${who}. The node keeps trying.` : `Can't find ${host}. Is this computer online? The node keeps trying.`);
   }, 20_000).unref();

@@ -1,9 +1,12 @@
 // The blockchain: checks blocks, keeps every account's balance, and follows the chain with the most work.
 import { decodeBlock, genesisId, powHash } from './block.js';
+import { keyHeight, randomxHash } from './randomx.js';
 import { earliestTime, nextTarget, workOf } from './difficulty.js';
 import { carried, checkSignatures, sameKeys } from './payment.js';
 import { Refused } from './refused.js';
-import { MAX_AHEAD, REWARD_WAIT, rewardAt } from './rules.js';
+import { CLOCK_AHEAD, REWARD_WAIT, rewardAt } from './rules.js';
+import { applyControl, applyRelease, initialState, slimItem, startBlock } from './bridge.js';
+import { fromHex } from './bytes.js';
 
 const EMPTY = Object.freeze({ balance: 0n, nonce: 0n, keys: Object.freeze([]) });
 
@@ -55,6 +58,8 @@ export class Chain {
     this.broken = new Set(); // blocks that had real work but broke a rule
     this.side = new Map(); // id -> entry, for blocks kept in memory because their branch hasn't won, oldest first
     this.sideBytes = 0;
+    this.bridge = initialState(); // the bridge rule's state at the tip (bridge.js), on a network with a bridge
+    this.bridgeLog = []; // every bridge item in the winning chain, oldest first, without signatures
     // For the alarm, since this node started. `reorgs`: the times it left blocks of its own for a branch with more
     // work. `refused`: branches with more work it did not follow, because they would rewrite more blocks than the
     // network allows or a checkpoint block. One of those means an attack, or that this node is on the wrong side.
@@ -68,6 +73,26 @@ export class Chain {
 
   get tip() { return this.best.at(-1); }
   isBest(entry) { return this.best[entry.height] === entry; }
+  // The parent of a block or of a header checked while catching up. A header checked earlier may still point at its own
+  // copy of a parent that has since become a block of this chain: the chain's entry is the one that counts.
+  upFrom(entry) { return this.entries.get(entry.parent.id) ?? entry.parent; }
+
+  // A block's work: scrypt of its header (block.js), or from the network's RandomX switch on (rules.js `randomx`), RandomX of
+  // it with the key of its own branch (randomx.js).
+  workHash(header, height, parent) {
+    const switched = this.network.randomx;
+    if (!switched || height < switched.from) return powHash(header);
+    return randomxHash(this.keyFor(height, parent), header);
+  }
+
+  // The RandomX key for the block at `height` after `parent`: the id of its ancestor at keyHeight(height). On the winning chain
+  // that is a lookup; a side branch is walked back until it meets the winning chain or reaches that height.
+  keyFor(height, parent) {
+    const at = keyHeight(height);
+    let entry = parent;
+    while (entry.height > at && !this.isBest(entry)) entry = this.upFrom(entry);
+    return fromHex(entry.height === at ? entry.id : this.best[at].id, 32);
+  }
 
   account(address) {
     const { balance, nonce, keys } = this.accounts.get(address) ?? EMPTY;
@@ -95,8 +120,8 @@ export class Chain {
     if (agreed && agreed !== block.id && !saved) throw new Refused(`This is not the block the network has at height ${block.height}: this version has a checkpoint there.`); // not `cheat`: a node on an old side branch is lost, not lying
     const target = this.nextTarget(parent, block.time);
     if (!saved) {
-      if (block.time > this.now() + MAX_AHEAD) throw new Refused("This block's time is too far ahead.", { later: true });
-      if (powHash(block.header) > target) throw cheat('This block does not have enough work.');
+      if (block.time > this.now() + CLOCK_AHEAD) throw new Refused("This block's time is too far ahead.", { later: true });
+      if (this.workHash(block.header, block.height, parent) > target) throw cheat('This block does not have enough work.');
     }
     const difficulty = workOf(target);
     return {
@@ -158,8 +183,8 @@ export class Chain {
   // the branch's first headers were checked (peers.js, a branch that splits too far back).
   noteRefused(entry, claimed = entry.work) {
     let first = entry;
-    while (!this.isBest(first.parent)) first = first.parent;
-    const fork = first.parent;
+    while (!this.isBest(this.upFrom(first))) first = this.upFrom(first);
+    const fork = this.upFrom(first);
     const known = this.refused.get(first.id);
     const note = {
       first: known?.first ?? this.now(), time: this.now(), depth: this.tip.height - fork.height, from: fork.height + 1,
@@ -172,8 +197,12 @@ export class Chain {
   }
 
   synced() {
-    const { syncedAge = Infinity, minWork = 0n } = this.network;
-    return !this.alone && this.tip.height > 0 && this.tip.time >= this.now() - syncedAge && this.tip.work >= minWork;
+    const { syncedAge = Infinity, minWork = 0n, checkpoints = {} } = this.network;
+    // A chain without the newest checkpoint isn't the network's, however much work it has: a made-up chain that stops
+    // below it must not count as caught up, or the real branch would be refused as too deep (outside report, 17 Dec).
+    const newest = Math.max(0, ...Object.keys(checkpoints).map(Number));
+    return !this.alone && this.tip.height > 0 && this.tip.time >= this.now() - syncedAge && this.tip.work >= minWork
+      && this.checkpointHeight() === newest;
   }
 
   blockBytes(entry) { return entry.bytes ?? this.store.read(entry.place); }
@@ -181,7 +210,7 @@ export class Chain {
   // The limit only counts once this node has caught up with the network (see rules.js).
   tooDeep(entry) {
     let fork = entry;
-    while (!this.isBest(fork)) fork = fork.parent;
+    while (!this.isBest(fork)) fork = this.upFrom(fork);
     if (fork.height < this.checkpointHeight()) return true; // never below a checkpoint, caught up or not
     if (!this.synced()) return false;
     return this.tip.height - fork.height > (this.network.maxReorg ?? Infinity);
@@ -257,7 +286,31 @@ export class Chain {
     const give = (address, amount) => changed.set(address, { ...get(address), balance: get(address).balance + amount });
     const refuse = reason => new Refused(reason, { cheat: true });
     const records = [];
+    // The bridge: first pay what is due, then take this block's bridge items in their order (bridge.js).
+    const rule = this.network.bridge;
+    let bridge = this.bridge;
+    const bridgeItems = [];
+    if (rule && entry.height >= rule.from) {
+      const started = startBlock(bridge, entry.height, rule);
+      bridge = started.state;
+      for (const credit of started.credits) give(credit.to, credit.amount);
+    }
     for (const payment of payments) {
+      if (payment.kind === 'bridgeRelease' || payment.kind === 'bridgeControl') {
+        if (!rule) throw refuse('This network has no bridge.');
+        // Saved blocks were checked before they were saved, like their payments' signatures.
+        const options = entry.checked ? { verify: () => true } : undefined;
+        try {
+          bridge = payment.kind === 'bridgeRelease'
+            ? applyRelease(bridge, payment, entry.height, this.network, options)
+            : applyControl(bridge, payment, entry.height, this.network, options);
+        } catch (error) {
+          if (!(error instanceof Refused)) throw error;
+          throw refuse(error.message); // in a block, anything the rule refuses makes the block invalid
+        }
+        bridgeItems.push(slimItem(payment, entry.height));
+        continue;
+      }
       const { from, to, amount, fee, nonce } = payment;
       const sender = get(from);
       if (nonce !== sender.nonce) throw refuse("A payment's counter is wrong, so it was used before or is out of order.");
@@ -273,6 +326,10 @@ export class Chain {
     const rewarded = entry.height - REWARD_WAIT + 1;
     if (rewarded > 0) give(this.best[rewarded].miner, this.best[rewarded].reward + this.best[rewarded].fees);
 
+    entry.bridgeBefore = this.bridge;
+    entry.bridgeItems = bridgeItems;
+    this.bridge = bridge;
+    this.bridgeLog.push(...bridgeItems);
     entry.before = new Map([...changed.keys()].map(address => [address, this.accounts.get(address)]));
     for (const [address, account] of changed) this.accounts.set(address, account);
     entry.payments = records;
@@ -291,6 +348,10 @@ export class Chain {
   // Takes the last block off the winning chain.
   undo() {
     const entry = this.best.pop();
+    if (entry.bridgeBefore) {
+      this.bridge = entry.bridgeBefore;
+      this.bridgeLog.length -= entry.bridgeItems.length;
+    }
     for (const [address, account] of entry.before) {
       if (account) this.accounts.set(address, account);
       else this.accounts.delete(address);
@@ -308,6 +369,6 @@ export class Chain {
         else this.sent.delete(payment.from);
       }
     }
-    entry.before = entry.payments = undefined;
+    entry.before = entry.payments = entry.bridgeBefore = entry.bridgeItems = undefined;
   }
 }

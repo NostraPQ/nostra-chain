@@ -16,7 +16,8 @@ const { version } = JSON.parse(readFileSync(new URL('./package.json', import.met
 
 // `reward`: an address this node announces for node rewards. `countNodes`: keep the node count (nodes.js), with its
 // settings, as the testnet's seed node does.
-export async function startNode({ network, folder, port, api, site, peers, mine, threads, faucet, reward, countNodes, log = () => {}, ...options }) {
+// `trustProxy`: the API is behind a web server on this computer that writes each visitor's address (limits.js).
+export async function startNode({ network, folder, port, api, site, trustProxy, peers, mine, threads, faucet, reward, countNodes, log = () => {}, ...options }) {
   const store = stopOnError(openStore(folder));
   let chain;
   let key;
@@ -45,8 +46,12 @@ export async function startNode({ network, folder, port, api, site, peers, mine,
     return payment;
   };
   const talk = new Peers({ chain, queue, submit, port, peers, log, onPeers: () => node.miner?.update(), about: { version, reward, mining: Boolean(mine) }, checkEvery: countNodes?.checkEvery, file: join(folder, 'peers.json'), ...options, key });
-  // On a public network, mining waits while this node has no other node to talk to (rules.js `pauseAlone`).
-  const paused = () => Boolean(network.pauseAlone) && talk.count === 0;
+  // On a public network (rules.js `pauseAlone`), mining waits while this node has no other node to talk to, and while it
+  // is still loading the chain: a node counts as alone from its start until it has caught up with the nodes it found
+  // (peers.js `watchAlone`). Blocks mined before that are on an old tip and vanish, and they take the processor away from
+  // checking the chain. Not `behind()`: that believes what other nodes say, so a lying node could hold a miner up for
+  // good, while `alone` ends by itself after `catchUp`. The reason, for the words: 'peers', 'loading' or false.
+  const paused = () => (!network.pauseAlone ? false : talk.count === 0 ? 'peers' : chain.alone ? 'loading' : false);
   const node = { chain, queue, peers: talk, submit, paused, tries, started: Date.now() };
   if (faucet) node.faucet = new Faucet({ chain, queue, submit, keys: faucet });
   chain.onChange = ({ returned }) => {
@@ -70,7 +75,7 @@ export async function startNode({ network, folder, port, api, site, peers, mine,
     if (countNodes) node.nodes = new NodeLog({ peers: talk, file: join(folder, 'nodes.json'), log, ...countNodes });
     await talk.start();
     node.nodes?.start();
-    if (api) node.closeApi = await startApi(node, api, site);
+    if (api) node.closeApi = await startApi(node, api, site, { trustProxy });
   } catch (error) {
     await node.close();
     throw error;

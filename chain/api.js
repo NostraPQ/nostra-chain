@@ -12,9 +12,10 @@ import { Refused, TooMany } from './refused.js';
 import { workOf } from './difficulty.js';
 import { burned, COIN, feePerKBOf, maxBlockSizeOf, minFee, mined, reserveOf, REWARD_WAIT, rewardAt, settledAt, supplyLimit } from './rules.js';
 import { Stats } from './stats.js';
+import { bridgeView, releasesView, reserveView } from './bridge.js';
 import { MAX_WORK, MAX_WORK_SENT, Work } from './work.js';
 
-const MAX_BODY = 64 * 1024; // the biggest payment takes about 30 KB as text
+const MAX_BODY = 256 * 1024; // the biggest payment takes about 30 KB as text, the biggest bridge item about 200 KB
 // What this node can do, so wallets can switch features on by themselves.
 export const FEATURES = { keyChange: true, keysOnce: true };
 const MAX_LISTED = 50; // newest payments shown for an account
@@ -33,7 +34,7 @@ class Problem extends Error {
   }
 }
 
-export async function startApi(node, port, site) {
+export async function startApi(node, port, site, { trustProxy = false } = {}) {
   const { chain, queue, peers, submit, faucet, paused = () => false } = node;
   const limits = new Limits();
   const work = new Work({ chain, queue, paused });
@@ -56,8 +57,20 @@ export async function startApi(node, port, site) {
       nextUnlock: next === undefined ? null : { block: next, at: next + REWARD_WAIT - 1, in: next + REWARD_WAIT - 1 - chain.tip.height, amount: String(paid(next)) },
     };
   };
+  // A page in someone's browser can send a POST to a node on that computer without asking it first, as long as the
+  // type is plain text or a form's (outside report, 14 Dec). Such a request must not reach a route, nor use up the
+  // owner's own limit, so it is refused before either. Browsers say where a request comes from (Origin, Sec-Fetch-Site),
+  // and a request from one must say it is JSON: a page can only send that after asking this node, which says yes only
+  // to its own pages (`site`). Programs that aren't browsers send neither header, and may leave the type out as before.
+  const fromBrowserNotJson = request => {
+    const type = request.headers['content-type']?.split(';')[0].trim().toLowerCase();
+    return type !== 'application/json' && (request.headers.origin !== undefined || request.headers['sec-fetch-site'] !== undefined);
+  };
+  const needsJson = request => {
+    if (fromBrowserNotJson(request)) throw new Problem(415, 'Send JSON, with the header Content-Type: application/json.');
+  };
   const slowDown = (name, request, most) => {
-    if (!limits.take(`${name} ${visitor(request)}`, most, 60_000)) throw new TooMany('You asked too often. Wait a minute.');
+    if (!limits.take(`${name} ${visitor(request, trustProxy)}`, most, 60_000)) throw new TooMany('You asked too often. Wait a minute.');
   };
   // `kind` is "payment" or "keyChange". A key change has no amount, `to` is its own address, and `generation` is
   // the key generation it replaced. For a payment, `generation` is the key generation that signed it.
@@ -102,16 +115,18 @@ export async function startApi(node, port, site) {
       nodeKey: peers.key?.id ?? null, // names this node on protected links: another node can be told to expect it (--peer address#key)
       sync: { work: String(chain.tip.work), best: String(peers.knownWork > chain.tip.work ? peers.knownWork : chain.tip.work) }, // how far a sync has come
       synced: chain.synced() && !peers.behind(), // false while this node still has blocks to fetch, however long that takes, or after a while with no other node
-      miningPaused: paused(), // true on a public network while this node has no other node to talk to
+      miningPaused: Boolean(paused()), // true on a public network while this node has no other node to talk to, or is still loading the chain
+      loading: paused() === 'loading', // true while mining waits for the chain to be complete (node.js `paused`)
       waiting: queue.size,
       refusedTries: node.tries?.total ?? 0, // payments this node refused for their signatures, all addresses together (tries.js)
       relayed: { ...peers.relayed }, // blocks downloaded from peers and sent to peers since the start, for the node screen
       public: Boolean(peers.open), // whether nodes on other computers may connect
+      veil: Boolean(peers.proxy), // Veil mode (through Tor): this node reaches other nodes only through a SOCKS5 proxy (--proxy)
       minFee: String(minFee(PAYMENT_SIZE, chain.network)), // the lowest fee for a payment that carries its keys, the biggest usual one
       feePerKB: String(feePerKBOf(chain.network)), // the lowest fee is this for each 1,000 bytes, rounded up
       features: FEATURES,
       // This node's own miner, if it mines: for the live screen (watch.js). The miner starts after the API.
-      mining: node.miner ? { address: node.miner.address, hashrate: node.miner.hashrate(), average: node.miner.average(), history: node.miner.history, threads: node.miner.workers.length, ...minedBy(node.miner.address) } : null,
+      mining: node.miner ? { address: node.miner.address, hashrate: node.miner.hashrate(), average: node.miner.average(), history: node.miner.history, threads: node.miner.workers.length, reward: String(rewardAt(chain.network, chain.tip.height + 1)), best: node.miner.best(), mode: node.miner.mode, ...minedBy(node.miner.address) } : null,
       uptime: Math.round((Date.now() - (node.started ?? Date.now())) / 1000), // seconds since this node started
     }),
     // For the testnet page, so it's all written for people.
@@ -120,7 +135,8 @@ export async function startApi(node, port, site) {
       id: chain.network.name,
       prefix: '0x',
       blockTime: `About ${chain.network.blockSeconds} seconds`,
-      mining: 'Proof of work, scrypt',
+      // From a RandomX switch (rules.js `randomx`): which work, and from which block.
+      mining: chain.network.randomx ? `Proof of work: scrypt until block ${(chain.network.randomx.from - 1).toLocaleString('en-GB')}, RandomX from block ${chain.network.randomx.from.toLocaleString('en-GB')}` : 'Proof of work, scrypt',
       reward: chain.network.reward.halving
         ? `${coins(chain.network.reward.first)} coins a block by the schedule, halving every ${chain.network.reward.halving.toLocaleString('en-GB')} blocks${chain.network.reward.tail ? `, then ${coins(chain.network.reward.tail)} a block forever` : ' until none is left'}`
         : `${coins(chain.network.reward.first)} ${chain.network.coin ?? 'testnet N'} a block`,
@@ -130,12 +146,13 @@ export async function startApi(node, port, site) {
       unit: '0.00000001 N',
       blockSize: `${maxBlockSizeOf(chain.network) / 1_000_000} MB`,
       settled: settledAt(chain.network), // confirmations after which an app may call a payment settled: the usual number, and for large amounts
-      ...(reserveOf(chain.network) && { reserve: `${(reserveOf(chain.network) / COIN).toLocaleString('en-GB')} coins set aside at the first block, with no address and no keys. No rule pays out of it yet` }),
+      ...(reserveOf(chain.network) && { reserve: `${(reserveOf(chain.network) / COIN).toLocaleString('en-GB')} coins set aside at the first block, with no address and no keys. ${chain.network.bridge ? `Only the bridge rule pays out of it, from block ${chain.network.bridge.from.toLocaleString('en-GB')}` : 'No rule pays out of it yet'}` }),
       features: FEATURES,
       version,
     }),
     // Every coin there is: what miners have been paid up to this block, and the reserve the network set aside at its
-    // first block (rules.js). No rule pays out of the reserve, so `claimed` is 0 and `left` is all of it.
+    // first block (rules.js). Only the bridge rule pays out of the reserve (bridge.js); without one, `claimed` is 0 and
+    // `left` is all of it.
     // `burned` is the part of the block rewards that was paid to nobody, so it is in none of the other numbers.
     'GET supply': () => {
       const paid = mined(chain.network, chain.tip.height);
@@ -147,8 +164,10 @@ export async function startApi(node, port, site) {
         mined: String(paid), // every reward paid to a miner so far
         burned: String(burned(chain.network, chain.tip.height)), // the burned part of every block's reward so far (rules.js): never paid to anyone
         waiting: String(waiting),
-        circulating: String(paid - waiting), // what accounts can spend
-        reserve: { set: String(reserve), claimed: '0', left: String(reserve) },
+        // What accounts can spend: the rewards old enough to spend, and what the bridge paid to holders (bridge.js).
+        circulating: String(paid - waiting + (chain.network.bridge ? chain.bridge.claimed : 0n)),
+        // With the bridge rule, `claimed` is what holders were paid, `pending` what waits its 30 blocks (bridge.js).
+        reserve: chain.network.bridge ? reserveView(chain.bridge, chain.network) : { set: String(reserve), claimed: '0', left: String(reserve) },
         total: String(paid + reserve), // everything that exists now
         // The most that can ever exist: the whole reward schedule and the reserve. What is burned comes off it, so
         // the real last number is lower. A network whose rewards never end (the testnet) has no such number.
@@ -158,6 +177,17 @@ export async function startApi(node, port, site) {
     // For the alarm (check.js). `reorgs`: the times this node left blocks of its own for a branch with more work.
     // `refused`: branches with more work it did not follow, because they would rewrite more blocks than `limit` or a
     // checkpoint block. Both since the node started, the newest last, 50 at most.
+    // The bridge rule (bridge.js): its settings, where it stands, and the reserve. `releases`: every batch from lock
+    // `from` on, each lock paid, pending or voided, and every pause and resume.
+    'GET bridge': (key, query, request) => {
+      if (!chain.network.bridge) throw new Problem(404, 'This network has no bridge.');
+      if (key === undefined) return bridgeView(chain.bridge, chain.tip.height, chain.network);
+      if (key !== 'releases') throw new Problem(404, "This address doesn't exist.");
+      slowDown('releases', request, 60); // each read walks the bridge's log
+      const from = query.get('from');
+      if (from !== null && !/^\d{1,19}$/.test(from)) throw new Problem(400, '`from` is a lock number.');
+      return releasesView(chain.bridgeLog, chain.bridge, { from: BigInt(from ?? 0), limit: number(query.get('limit'), 100, 1000) });
+    },
     'GET reorgs': () => ({
       since: Math.round((node.started ?? Date.now()) / 1000), limit: chain.network.maxReorg ?? null, checkpoint: chain.checkpointHeight(),
       now: chain.now(), tipSince: chain.tipSince ?? null, // this node's clock, and when it got its newest block (null: not since it started)
@@ -186,7 +216,7 @@ export async function startApi(node, port, site) {
     },
     'GET signed': (id, query, request) => {
       slowDown('signed', request, 60);
-      const payment = chain.payment(id) ?? queue.get(id);
+      const payment = chain.payment(id) ?? queue.payments.get(id); // bridge items wait apart: /api/bridge
       if (!payment) throw new Problem(404, 'There is no payment like this.');
       const hex = stats.signed(payment);
       if (hex.startsWith('01') || hex.startsWith('04')) return { payment: hex }; // these carry their own keys
@@ -202,7 +232,7 @@ export async function startApi(node, port, site) {
         const waiting = at ? [] : [...queue.payments.values()].slice(-limit).reverse();
         return { total, waiting: waiting.map(paymentView), payments: payments.map(paymentView) };
       }
-      const payment = chain.payment(id) ?? queue.get(id);
+      const payment = chain.payment(id) ?? queue.payments.get(id); // bridge items wait apart: /api/bridge
       if (!payment) throw new Problem(404, 'There is no payment like this.');
       return paymentView(payment);
     },
@@ -214,7 +244,11 @@ export async function startApi(node, port, site) {
       decodeAddress(address);
       const { balance, spendable, nonce, keysStored, generation } = chain.account(address);
       const mined = stats.mined(address);
-      const payments = [...(chain.history.get(address) ?? []).slice(-MAX_LISTED), ...(queue.lines.get(address) ?? [])];
+      const history = chain.history.get(address) ?? [];
+      const payments = [...history.slice(-MAX_LISTED), ...(queue.lines.get(address) ?? [])];
+      // The newest payment or key change this address sent that is in a block: a wallet checks the next counter against
+      // it, and it can be older than the newest MAX_LISTED in `payments`.
+      const lastSent = history.findLast(payment => payment.from === address);
       return {
         address, balance: String(balance), spendable: String(spendable), nonce: String(nonce),
         nextNonce: String(queue.nextNonce(address)), // counts payments that are still waiting
@@ -223,7 +257,8 @@ export async function startApi(node, port, site) {
         keyChangeWaiting: (queue.lines.get(address) ?? []).some(payment => payment.kind === 'keyChange'),
         refusedTries: node.tries?.count(address) ?? 0, // payments from this address that this node refused for their signatures
         payments: payments.reverse().map(paymentView),
-        count: chain.history.get(address)?.length ?? 0,
+        lastSent: lastSent ? paymentView(lastSent) : null,
+        count: history.length,
         sent: String(chain.sent.get(address) ?? 0n), // the amounts of every payment this address sent that is in a block, added up. Fees not counted
         mined: { count: mined.length, blocks: mined.slice(-MAX_LISTED).reverse().map(height => blockView(chain.best[height])) },
         balances: stats.balances(address),
@@ -245,11 +280,21 @@ export async function startApi(node, port, site) {
       return node.nodes.view(number(query.get('limit'), 200, 1000));
     },
     'POST payments': async (key, query, request) => {
+      needsJson(request);
       slowDown('pay', request, MAX_SENT);
       return { id: submit(await readHex(request, 'payment', 'payment')).id };
     },
+    // A release batch or a pause or resume, signed by the bridge's signers (bridge.js). Anyone may send one.
+    'POST bridge': async (key, query, request) => {
+      needsJson(request); // as the other POST routes: a page's plain text or form is refused before the limit
+      slowDown('pay', request, MAX_SENT);
+      const bytes = await readHex(request, 'item', 'bridge item');
+      if (bytes[0] !== 5 && bytes[0] !== 6) throw new Problem(400, 'This is not a bridge item. Send payments to /api/payments.');
+      return { id: submit(bytes).id };
+    },
     // A key change: new keys for the same address, signed by both current keys.
     'POST keys': async (key, query, request) => {
+      needsJson(request);
       slowDown('pay', request, MAX_SENT);
       const bytes = await readHex(request, 'change', 'key change');
       if (bytes[0] !== 3 && bytes[0] !== 4) throw new Problem(400, 'This is not a key change. Send payments to /api/payments.');
@@ -258,10 +303,12 @@ export async function startApi(node, port, site) {
     },
     'GET work': (key, query, request) => {
       slowDown('ask', request, MAX_WORK);
-      const { header, target } = work.give(query.get('miner'));
-      return { header: toHex(header), target: toHex(fromNumber(target, 32)) };
+      const { header, target, key: seed } = work.give(query.get('miner'));
+      // `algorithm`: 'scrypt', or from the RandomX switch 'randomx' with the `key` to hash with (randomx.js).
+      return { header: toHex(header), target: toHex(fromNumber(target, 32)), algorithm: seed ? 'randomx' : 'scrypt', ...(seed && { key: toHex(seed) }) };
     },
     'POST work': async (key, query, request) => {
+      needsJson(request);
       slowDown('send', request, MAX_WORK_SENT);
       let header;
       try {
@@ -275,17 +322,18 @@ export async function startApi(node, port, site) {
     },
     'POST faucet': async (key, query, request) => {
       if (!faucet) throw new Problem(404, 'This node has no faucet.');
+      // Browsers ask us before another website may send this type, so it can't use up a visitor's turn. The faucet
+      // always wanted it, from programs too: checked before the turn is counted.
+      if (!request.headers['content-type']?.startsWith('application/json')) throw new Problem(400, 'Send JSON like { "address": "0x..." }.');
       slowDown('faucet', request, 20); // far more than a person needs, and a script can't keep the faucet's signing busy
       const body = await readBody(request);
       let address;
       try {
-        // Browsers ask us before another website may send this type, so it can't use up a visitor's turn.
-        if (!request.headers['content-type']?.startsWith('application/json')) throw new TypeError();
         ({ address } = JSON.parse(body));
       } catch {
         throw new Problem(400, 'Send JSON like { "address": "0x..." }.');
       }
-      const { id, amount } = await faucet.give(address, visitor(request));
+      const { id, amount } = await faucet.give(address, visitor(request, trustProxy));
       return { id, amount: String(amount) };
     },
   };
