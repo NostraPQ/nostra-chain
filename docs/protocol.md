@@ -1,4 +1,4 @@
-# Nostra protocol (version 1, release 1.0.1)
+# Nostra protocol (version 1, release 1.1.0)
 
 The consensus rules of the Nostra chain, as built in `chain/`. Every node must follow these exactly; a node that
 follows different rules is on a different chain. Where this text and the code disagree, the code (`chain/rules.js`,
@@ -56,6 +56,10 @@ Signatures always come last: the ML-DSA-65 signature (3,309 bytes), then the SLH
 Every form ends its signed fields with `expires` (4 bytes): the last block height it may go into, or 0 for never.
 The table leaves it out of the field lists, but includes it in the sizes.
 
+**Bridge items.** From release 1.1.0, on a network whose rules have a bridge (the mainnet, from block 17,180), a
+block's list can also hold forms 5 and 6, the bridge rule's release batches and controls. They are not payments: they
+have no sender, counter or fee. Section 8 describes them.
+
 **Labels.** Versions 1: `Nostra payment v1`. 2: `Nostra payment v2`. 3 and 4: `Nostra key change v1`.
 
 **Signed message.** Both signatures sign exactly:
@@ -107,20 +111,37 @@ A block is valid if, in this order:
 
 1. the header is 117 bytes, version 1, and the time fits in 53 bits;
 2. the whole block is at most the network's biggest block (section 1), and the payments, each sized by its version
-   byte, fill the body exactly;
+   byte (a bridge item by its count of locks or its action, section 8), fill the body exactly;
 3. the payments hash matches;
 4. every payment passes the checks that need no chain;
 5. its parent is known and valid, and its height is the parent's plus one;
 6. its time is at least one second after the median time of the last 11 blocks (the parent and up to 10 before it).
    On a network with `maxBehind` (the mainnet: 600 s), it is also at least the newest of those 11 times less
    `maxBehind`. So a miner with most of the power can't walk the chain's clock far behind real time;
-7. its time is at most 600 seconds ahead of the node's clock. A block that fails only this is not invalid: it may be
-   tried again later;
-8. `scrypt(password = header, salt = header, N = 4096, r = 8, p = 1, length 32)`, read as a 256-bit number, is at or
-   below the target for its height (section 7);
+7. its time is at most 180 seconds ahead of the node's clock (600 before release 1.1.0). A block that fails only this is not
+   invalid: it is tried again later, so nodes with either limit end up on the same chain;
+8. its work hash, read as a 256-bit number, is at or below the target for its height (section 7): below the RandomX switch
+   `scrypt(password = header, salt = header, N = 4096, r = 8, p = 1, length 32)`, from it RandomX (below);
 9. applied to its parent's state in order, every payment follows the state rules (section 6).
 
 A block that fails 4, 6, 8 or 9 is remembered as broken, and so is every block built on it.
+
+### RandomX (from release 1.1.0)
+
+From block 17,180 on the mainnet (`from` in the rules' `randomx`), a block's work hash is RandomX of its 117-byte header with
+a key, instead of scrypt: the reference RandomX, version 1.2.1 (BSD-3-Clause). The header doesn't change. Blocks below stay
+scrypt, and every node keeps checking them that way.
+
+- **Key.** The key for block h is the 32-byte id of the block at height k(h) on the same branch: k(h) = 0 while h is at most
+  2,112, else `floor((h - 65) / 2048) * 2048`. It changes every 2,048 blocks (about 34 hours) and is fixed 64 blocks before it is
+  used, so no miner picks it.
+- **Hash.** The 32-byte RandomX hash, read as a 256-bit big-endian number, must be at or below the target. Nodes check it in
+  light mode (256 MiB a key); miners use fast mode (2,080 MiB) where the memory allows. Both give the same hash.
+- **Difficulty.** At `from` it starts again: the first RandomX block's target is that of `startWork` tries (1,200,000 on the
+  mainnet), and the steady target (section 7) counts only blocks from `from` on, the missing ones as on time at that start. It
+  may fall below the start, to the network's easiest. The emergency easing works as before.
+- A node of an older release checks a RandomX block with scrypt, refuses it, and stays at block 17,180 minus one.
+- The release carries the RandomX code as a small native addon for each system (`chain/native`, built from its source there).
 
 ## 5. State
 
@@ -137,7 +158,8 @@ The reserve (section 8) is not an account. It has no address and no keys, so no 
 
 ## 6. Applying a block
 
-For each payment in order, against the state as left by the payments before it:
+From the bridge's first height (section 8), a block first pays the bridge batches whose wait is over. Then, for each payment
+in order, against the state as left by the payments before it (a bridge item in the list follows the bridge rule instead):
 
 1. **Counter:** must equal the sender's counter. **Expiry:** if `expires` isn't 0, the block's height must be at most `expires`.
 2. **Funds:** the sender's balance must be at least amount + fee.
@@ -179,8 +201,8 @@ the parent's time. On a network with `easeFromNewest` (the mainnet), `gap` is co
 blocks instead, so dating one block early and the next one late earns no easing. If `gap >= 20 * T`, then
 `halvings = min(64, 1 + floor((gap - 20 * T) / (10 * T)))` and `target = min(((target + 1) << halvings) - 1, easiest)`.
 So a block 20 block times late needs half the work, and half again for every 10 block times more. It starts at 20
-block times because a block's time may be up to 600 seconds (10 block times) ahead of the clock: nobody can claim
-easing without a real wait of 10 block times. The block's difficulty is the work of the eased target, so the next
+block times because a block's time could be up to 600 seconds (10 block times) ahead of the clock (180 from 1.1.0): nobody
+can claim easing without a real wait of 10 block times (17 from 1.1.0). The block's difficulty is the work of the eased target, so the next
 blocks adjust from there.
 
 A block's difficulty is `work(target)` of the target it had to meet.
@@ -202,13 +224,15 @@ limit is a node rule, so it isn't part of the genesis id.
 **Checkpoints.** A release may carry checkpoints for a network: a height and the id of the block the network has
 there, with `minWork`, the chain's total work at the newest one. A node refuses a header at a checkpoint height with
 another id, and never moves to a branch that forks below its newest checkpoint that it has, caught up or not. A chain
-with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1. 1.0.0
+with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1, and its newest block 5,550, in 1.1.0. 1.0.0
 was made before the first block and has none; each later release adds one (`chain/checkpoint.js` proposes it from two nodes and refuses a release whose newest checkpoint
 is more than two weeks of blocks old). The testnet's are in `rules.js` (`TESTNET_CHECKPOINTS`, heights 500 to 3,350).
 Checkpoints are a node rule too: they aren't part of the genesis id, and a block is never valid because of one.
 
 **Mining pause.** On the mainnet and the testnet (`pauseAlone`), a node's miner, and the work it hands to web miners,
-stop while the node has no other node to talk to, so a cut-off miner doesn't build a branch of its own. The local and
+stop while the node has no other node to talk to, so a cut-off miner doesn't build a branch of its own. From 1.1.0 they
+also wait while the node loads the chain after a start, until it has caught up with the nodes it found, or at most
+10 minutes after it found them. The local and
 test networks don't pause. When the chain changes, payments from blocks that left it go back to the queue if they're
 still valid.
 
@@ -242,19 +266,84 @@ burned. Each era halves both. The schedule adds up to 500 million N: 375 million
 is no tail, so once the halved amount reaches 0 units, blocks pay fees only.
 
 **Reserve.** The mainnet sets aside 500,000,000 N at its first block for the one-way swap from $NOSTRA (2 $NOSTRA for
-1 N). It is a number in the rules and part of the genesis id, nothing else: it has no address and no keys, and no rule
-pays out of it in this release. The swap needs a later upgrade, at a set block height, that adds the rule which pays
-out of it; every node would have to run that release.
+1 N). It is a number in the rules and part of the genesis id: it has no address and no keys, so no payment can move it.
+From release 1.1.0 the bridge rule below pays out of it, from block 17,180. Nothing else does.
 
 **Supply.** At most 1 billion N: the 500 million of the schedule and the 500 million reserve. This limit isn't a
 separate rule: it follows from the two. With the burn, fewer than 875 million can ever exist. `GET /api/supply` shows
-what was mined, what was burned and the limit.
+what was mined, what was burned, the limit, and the reserve: what was paid out of it, what waits and what is left.
 
 All fees go to the miner. No part of a fee is burned: the burn applies to the scheduled reward only.
 
+### The bridge rule (from release 1.1.0)
+
+The rule that pays out of the reserve for the one-way swap: a holder locks $NOSTRA in the bridge's vault on Robinhood
+Chain, and the mainnet pays 1 N for every 2 $NOSTRA to the address the lock names. A network has it only if its rules
+carry a `bridge` section: 8 signers, each with an ML-DSA-65 key and an SLH-DSA key, the source (Robinhood Chain's id,
+4663, and the vault's address), and `from`, the first height where it applies. On the mainnet `from` is block
+17,180. Below it, a block that holds a bridge item is invalid, and nodes don't take or pass on one. A node on an
+older release refuses the first block that holds one. The vault opens later, after an outside review.
+
+Two forms can stand in a block's list beside the payments. Numbers are big-endian, amounts in units:
+
+```
+release batch = 5 || first 8 || epoch 4 || count 2 || signers 1 || count × (to 32 || amount 8) || 6 × (ML-DSA signature 3,309 || SLH-DSA signature 7,856)
+control       = 6 || action 1 (1 pause, 2 resume) || sequence 4 || voidFrom 8 || signers 1 || k × (ML-DSA signature || SLH-DSA signature)
+```
+
+`signers` has bit i (value 2^i) set for signer i of the rules' list, and the signatures follow in increasing signer order. `epoch` is the number of
+controls (pauses and resumes) the chain had when the batch was signed. A release batch is 67,006 bytes plus 40 for each lock. A pause carries k = 2 pairs (22,345 bytes), a resume k = 6 (67,005 bytes). They carry no
+fee and pay none. Every signature covers its label, the network and the signer set:
+
+```
+setId   = sha256("Nostra bridge signers v1\n" || 6 || 2 || 6 || 8 (a byte each) || for each signer: ML-DSA key 1,952 || SLH-DSA key 32)
+domain  = network name || "\n" || genesis id (32 bytes) || setId 32 || source chain id 8 || vault 20
+release = "Nostra bridge release v2\n" || domain || epoch 4 || first 8 || count 2 || count × (to 32 || amount 8)
+control = "Nostra bridge control v1\n" || domain || action 1 || sequence 4 || voidFrom 8
+```
+
+An item's id is the sha256 of its message, so the same batch signed by other signers has the same id.
+
+Each node keeps the bridge's state, and undoes it with a block like the rest: `next`, the next lock to release;
+`credited`, the first lock not paid yet; the batches that wait; what was paid (`claimed`), what waits (`pending`) and
+what resumes gave back (`voided`); whether it is paused; the number of controls so far; and what was released in each
+of the last 1,440 blocks.
+
+**At the start of every block** from `from` on, before anything in it: unless the bridge is paused, every waiting batch
+from a block 30 or more blocks lower is paid, oldest first. Each lock's address gets its amount.
+
+A **release batch** in block h is valid only if:
+
+1. h is at least `from`;
+2. the bridge isn't paused, counting controls earlier in the same block;
+3. its `epoch` is the number of controls so far: after a pause and a resume, no batch signed before them is taken;
+4. `first` is `next`: locks are released in order;
+5. its count is 1 to 256, and it is at most the 4th batch in the block;
+6. every amount is 50 to 500,000 N (100 to 1,000,000 $NOSTRA, the vault's smallest and largest lock), and no address starts with 12 zero bytes;
+7. with it, what was released in blocks h − 1,439 to h is at most 50,000,000 N;
+8. the reserve has enough left: 500 million less what was paid and what waits;
+9. exactly 6 signer bits are set, all below 8, and both signatures of each of those signers verify over the release message.
+
+The signatures are checked last, so a bad batch costs a node almost nothing. Then `next` moves past its locks, and
+the batch waits its 30 blocks.
+
+A **control** is valid only if h is at least `from`, its sequence is the number of controls so far, and its signatures
+verify. A pause needs exactly 2 signers, `voidFrom` 0 and a bridge that isn't paused: waiting batches then stay
+unpaid. A resume needs exactly 6 signers, a paused bridge, and a `voidFrom` from `credited` to `next`. Every waiting
+lock from `voidFrom` on is voided: its N goes back to the reserve, and `next` becomes `voidFrom`, so those locks can be
+released again, in a batch signed in the new epoch. Every batch the resume keeps waits its 30 blocks again from the
+resume's block, so a resume never makes anything pay sooner. A resume with `voidFrom` equal to `next` voids nothing.
+
+So the reserve pays only locks that 6 of the 8 signers signed, each at most once (a paid lock can't be voided), at most
+50 million N released in any 1,440 blocks, and never more than it has. The rule can't see Robinhood Chain: if
+6 sign a wrong batch, any 2 can pause it during its 30-block wait, and after every resume they have the whole wait again.
+`GET /api/bridge` shows the settings and where the rule stands, `GET /api/bridge/releases` every batch
+with each lock paid, waiting or voided, and `GET /api/supply` the reserve's numbers. Nodes put valid bridge items first
+in the blocks they make.
+
 ## 9. Node rules (not consensus)
 
-These keep a node fair and safe. Blocks don't check them, and nodes may differ.
+These keep a node fair and protect it. Blocks don't check them, and nodes may differ.
 
 - **Lowest fee:** `ceil(size × feePerKB / 1,000)` units. On the mainnet `feePerKB` is 100,000 units, so 0.001 N for
   each 1,000 bytes: 1,321,000 units (0.01321 N) for version 1, 1,125,800 for 2, 1,320,600 for 3, 1,515,800 for 4.
@@ -275,7 +364,7 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   | 3 | headers | up to 500 |
   | 4 | get block | id |
   | 5 | block | at most the network's biggest block; empty means "I don't have it" |
-  | 6 | payment | at most 15,158 |
+  | 6 | payment | at most 15,158; from 1.1.0 at most 99,576, so a bridge item fits |
   | 7 | tip | chain work 32 |
   | 8 | about | version 3, flags 1 (1: open to others, 2: mines), reward address 32 |
   | 9 | link offer | X25519 public key 32, ML-KEM-768 public key 1,184 |
@@ -285,9 +374,11 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   | 13 | get nodes | empty |
   | 14 | nodes | count 1, then up to 32 of: host length 1, host (at most 45), port 2 |
 
-  The low six bits of the hello's level say which types a node knows: 2 means all fourteen, 1 means up to 8
+  The low six bits of the hello's level say which types a node knows: 3 (1.1.0) and 2 mean all fourteen, 1 means up to 8
   (0.3.4), and older versions send no mark. A node is never sent a type it doesn't know. The top bit (`0x80`) means
-  "I don't set up protected links".
+  "I don't set up protected links". From level 3, the bit `0x40` means "I dialled this connection once, to try an address
+  from my book". It is cleared before two hellos are compared: their last 8 bytes name the node. A node of level 3 also
+  takes the bridge rule's items (section 8) in a payment message; an older node is never sent one.
 - **Protected links.** When both hellos say level 2 and neither has the top bit, the node that dialled sends a link
   offer and the other answers. Both work out the same two keys from the X25519 and the ML-KEM-768 (FIPS 203) secrets
   together, with HKDF-SHA-256 over everything said so far, so the link stays private unless both are broken. From then
@@ -306,15 +397,19 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
 - **Catching up:** a node asks for headers first and downloads blocks only for a branch whose headers already show more
   work. While catching up it asks for up to 16 blocks ahead of the one it is checking; the answers must come back in
   the order asked. Where a branch leaves its chain is known before any work is checked, so a branch that splits
-  further back than the node will ever follow is refused before any scrypt check. A node that shows the same one again
+  further back than the node will ever follow is refused before any work check. A node that shows the same one again
   gets a strike (remembered for a day), and the fifth strike bans it for a day. A plan to fetch headers holds at most
   2,000 of them. Blocks of a branch that hasn't won wait in memory up to 64 MB, oldest dropped first.
 - **Bans and places:** a node that breaks a rule is disconnected and banned for a day (nodes on the same computer only
   disconnected). At most 64 incoming connections (`--places` changes it), 8 from one address on a public node (so several nodes
   behind one shared address still get in). One connection to each other node is enough: when a node dials one it
   found by itself and is already connected to it, it closes the extra one. Two nodes that were each told to dial the other
-  (the seeds) keep both. Two that dial each other at the same moment may keep both, or drop both and try again ten
-  minutes later; the fix for that comes with 1.0.2.
+  (the seeds) keep both. When each node dialled the other, from 1.1.0 both work out the same answer from the
+  `0x40` bits: the connection tried from a book closes if the other node was told to dial, and if both tried their books at
+  about the same moment, the one dialled by the node with the higher hello (its last 8 bytes) closes. One always stays.
+  A hello that ends with this node's own last 8 bytes closes its connection. It may be this node itself, or someone
+  repeating its greeting: nothing proves those bytes. So from 1.1.0 the address only waits 10 minutes before the next
+  dial, and a node never drops it for good.
   Addresses given with `--reserve` (and the IP addresses given with `--peer`) always get in and are never pushed out.
   When every place is taken, a newcomer pushes out the incoming node that has gone longest without sending anything
   useful (a new header, block or payment; tip announcements don't count), if that is more than 60 seconds. When more
@@ -332,9 +427,11 @@ These keep a node fair and safe. Blocks don't check them, and nodes may differ.
   `--count-from <time>` no time before that moment counts and no address gets a line before it.
 - **Payments from nodes:** at most 20 a second from one node (a burst of 200 is allowed), the rest ignored. A payment
   whose signatures fail is remembered by the hash of all its bytes, so a repeat costs no new check (the memory is
-  cleared when the chain changes). A node that sends 5 payments with bad signatures is banned for a day.
-- **API:** request bodies at most 64 KB; per visitor and minute: 60 payments or key changes, 120 work requests, 20 work
-  answers, 120 searches, 60 signed-payment reads, 60 reads of the node count, 60 of the miners' list. The faucet
+  cleared when the chain changes). A node that sends 5 payments with bad signatures is banned for a day. From 1.1.0, a node that
+  sends a bridge item no honest node would send (bad signatures, an amount outside the limits) is banned for a day at once;
+  one that is only too early or too late is ignored.
+- **API:** request bodies at most 256 KB (from 1.1.0, so a bridge item fits); per visitor and minute: 60 payments, key changes or bridge items, 120 work requests, 20 work
+  answers, 120 searches, 60 signed-payment reads, 60 reads of the node count, 60 of the miners' list, 60 of the bridge's releases (from 1.1.0). The faucet
   (testnet only): one gift a day for each address, three a day for each visitor, and 20 faucet requests a minute.
   The faucet runs only on a node started with `--faucet`; the team runs none on the mainnet.
 - **Disk:** `chain/check.js` warns when the disk that holds the chain has less than 5 GB free.
@@ -349,5 +446,5 @@ secret for the same ciphertext with one bit changed.
 
 ## 11. Not in version 1
 
-RandomX mining, the swap rule that pays out of the reserve (a later upgrade at a set height), seed node keys shipped
-in the rules, smart contracts and bridges.
+Seed node keys shipped in the rules, and smart contracts. RandomX mining (section 4) and the swap rule that pays out of
+the reserve (section 8) came with release 1.1.0, both from block 17,180.
