@@ -1,0 +1,13 @@
+; The Node-API functions the RandomX addon calls, exported by node.exe on Windows. Zig makes an import library from this
+; file (zig dlltool), as node-gyp's node.lib would be. Chain session, 16 Dec 2026.
+LIBRARY node.exe
+EXPORTS
+napi_get_cb_info
+napi_is_typedarray
+napi_get_typedarray_info
+napi_create_buffer_copy
+napi_get_value_uint32
+napi_get_boolean
+napi_create_object
+napi_throw_error
+napi_define_properties
