@@ -41,7 +41,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0 and 1.0.1. Where the testnet code (0.3.4) differs, it says so.
+This part describes the mainnet releases, 1.0.0, 1.0.1 and 1.1.0. Where the testnet code (0.3.4) differs, it says so.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
 in `docs/protocol.md` to make a review easy.
@@ -64,11 +64,24 @@ Protected:
   after the first adds a checkpoint and a lowest amount of work, so a new node can't be held on a made-up chain. The
   testnet has these already.
 - Limits on peers, message sizes, payments from peers and API requests, and bans for nodes that break the rules.
+- From 1.1.0, a web page can't make a node on the same computer take a payment, a key change or mined work: a POST that a
+  browser sends must say it is JSON, which a page can only do after the node said yes to it. Behind a web server,
+  `--trust-proxy` makes the API's limits count each visitor; without it, `X-Forwarded-For` is ignored.
+- From 1.1.0, the terminal wallet checks what a node on another computer tells it before it signs: the block height against
+  the clock, and the next counter against a payment the account signed. `nostra tx` shows what the signed payment says.
+- Veil mode (`--proxy socks5h://...`, from 1.1.0) reaches other nodes only through a SOCKS5 proxy such as Tor, so they don't
+  see this computer's address. The proxy looks the names up, the node never dials another node directly, and it refuses
+  `--public` with it. It doesn't hide the reward address or the blocks it mines, and a wallet that uses a node on another
+  computer connects to that node directly.
+- From 1.1.0, the bridge rule (from block 17,180) pays out of the reserve only batches signed by 6 of its 8 signers,
+  each with both ML-DSA-65 and SLH-DSA, in lock order and never twice, at most 50,000,000 N released in any 1,440 blocks, and
+  only after a 30-block wait that any 2 signers can stop with a pause. After a resume no batch signed before it can come
+  back, and what it keeps waits 30 blocks again. The vault on Robinhood Chain opens later, after an outside review.
 - Blocks are written with checksums, so a node killed mid-write starts again from its last whole block.
 
 Not protected yet:
 
-- The mainnet's first checkpoint is block 170, in 1.0.1. For blocks after it, and for every block on a node that still runs 1.0.0,
+- The mainnet's newest checkpoint is block 5,550, in 1.1.0 (1.0.1 has block 170). For blocks after it, and for every block on a node that runs 1.0.0,
   a node that has just started, or was cut off from every other node, follows the chain with the most work until it
   has caught up.
 - A protected link checks the other node's key only when you give it, with `--peer host:port#<node key>`. Without it,
@@ -77,5 +90,7 @@ Not protected yet:
 - By default (`--links prefer`) a node talks plainly with a node that can't set up a protected link, such as an older
   version. `--links require` talks over protected links only.
 - The lowest fee is a node rule, not yet a block rule.
-- Two public nodes that dial each other at the same moment can both drop their connection, and try again ten minutes
-  later. Until then they reach each other through other nodes. The fix comes with 1.0.2.
+- From 1.1.0 a node runs native code: the RandomX addon in `chain/native`, built from RandomX 1.2.1's source and
+  `nostra_randomx.cpp`, both in this repository, with their sums in the release text. A fault in it could stop a node.
+- The bridge rule can't see Robinhood Chain. If 6 of its 8 signers sign a wrong batch, it pays it, up to the daily limit,
+  unless 2 signers pause it during its 30-block wait.
