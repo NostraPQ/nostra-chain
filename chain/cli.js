@@ -25,6 +25,8 @@ Commands
   nostra tx <id>          one payment, with both signatures checked
   nostra watch            the live screen of a node that is already running
   nostra version          show the installed version
+  nostra update           update to the newest release (--check: only say if
+                          there is one). Your chain and your wallet are kept
   nostra help             show this text
 
 Options for mine and node

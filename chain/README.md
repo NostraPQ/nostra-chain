@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-Version 1.2.0 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
+Version 1.2.1 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
 
 ## Mine
 
@@ -40,8 +40,9 @@ nostra mine
 | `nostra tx <id>` | Shows one payment and checks both of its signatures on this computer |
 | `nostra watch` | The live screen of a node that's already running |
 | `nostra version` | The installed version |
+| `nostra update` | From 1.2.1: updates to the newest release, checked against nostra.sh's `SHA256SUMS-mainnet`. `--check` only says whether there is one. On Windows it changes nothing and prints the installer's line |
 
-The chain is kept in `~/nostra/data` and the wallet in `~/nostra/wallet.json`, so an update never touches them. Wallets with a name of their own are kept in a `wallets` folder next to it. Running the install line again updates it.
+The chain is kept in `~/nostra/data` and the wallet in `~/nostra/wallet.json`, so an update never touches them. Wallets with a name of their own are kept in a `wallets` folder next to it. Running the install line again updates it, and from 1.2.1 so does `nostra update`.
 
 ## The wallet
 
@@ -391,7 +392,7 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `stats.js` | Numbers for the explorer: charts, search, account and miner lists |
 | `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, the encrypted key backup that wallet files from before 0.3.1 use, and the QR code, the same as the wallet app's |
 
-Run the tests with `npm test` in the top folder: 363 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
+Run the tests with `npm test` in the top folder: 373 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
 
 ## Versions
 
