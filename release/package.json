@@ -1,6 +1,6 @@
 {
   "name": "nostra",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Nostra's own proof-of-work blockchain, where every payment needs two post-quantum signatures.",
   "type": "module",
   "private": true,

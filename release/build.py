@@ -23,7 +23,7 @@ files['README.md'] = read('release/README.md')  # the archive has a short README
 files['package.json'] = read('release/package.json')
 for name in os.listdir(os.path.join(TOP, 'chain')):
     if (name.endswith('.js') and name != 'measure.js') or name in ('package.json', 'save-copy.sh'): files[f'chain/{name}'] = read(f'chain/{name}')
-for top in ('vendor', 'chain/vendor'):
+for top in ('vendor', 'chain/vendor', 'chain/native'):
     for folder, _, names in os.walk(os.path.join(TOP, top)):
         for name in names:
             path = os.path.relpath(os.path.join(folder, name), TOP).replace(os.sep, '/')
