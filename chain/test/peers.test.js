@@ -473,3 +473,32 @@ test('on a public network, mining pauses while the node has no other node, and s
   await wait(500);
   assert.ok(m.chain.tip.height <= height + 1, 'at most a block that was already found');
 });
+
+test('on a public network, three seeds that start together at block 0 all mine, and agree', async t => {
+  const start = starter(t);
+  const options = { network: { ...network, pauseAlone: true }, mine: ana.address };
+  const [a, b, c] = await Promise.all([start(4304, [4305, 4306], options), start(4305, [4304, 4306], options), start(4306, [4304, 4305], options)]);
+  // None of them has more than the others, so each has caught up as soon as it hears the others: mining starts at once.
+  await until(() => [a, b, c].every(node => node.chain.tip.height >= 3), 20);
+  await Promise.all([a, b, c].map(node => node.miner.close()));
+  // Two tips with the same work stay apart until the next block, as on any proof-of-work chain: one more on the heaviest.
+  mine([a, b, c].reduce((most, node) => (node.chain.tip.work > most.chain.tip.work ? node : most)).chain);
+  await until(same(a, b, c));
+});
+
+test('on a public network, a miner waits while its node loads the chain, and a node that only claims more work holds it up for `catchUp` at most', async t => {
+  const start = starter(t);
+  const logs = [];
+  const m = await start(4304, [], { network: { ...network, pauseAlone: true }, mine: ana.address, catchUp: 4000, patience: 30_000, log: line => logs.push(line) });
+  // A liar: it says its chain has far more work, and never sends a header.
+  const liar = await rogue(4304, { work: 10n ** 40n });
+  t.after(() => liar.destroy());
+  const friend = await start(4305, [4304]);
+  await until(() => m.peers.count === 2);
+  const from = Date.now();
+  assert.equal(m.paused(), 'loading', 'two nodes to talk to, but one says there is more chain to load');
+  await until(() => m.chain.tip.height >= 1, 15);
+  assert.ok(Date.now() - from >= 2500, `it mined ${Date.now() - from} ms after the liar came, before catchUp`);
+  assert.equal(m.chain.best[1].miner, ana.address);
+  await until(same(m, friend));
+});

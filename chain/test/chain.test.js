@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeBlock, HEADER_SIZE } from '../block.js';
 import { decodePayment, PAYMENT_SIZE, SIGNED_SIZE } from '../payment.js';
-import { burned, burnedAt, COIN, genesisFor, MAINNET_REWARD, MAX_BLOCK_SIZE, mined, minFee, NETWORKS, REWARD, REWARD_WAIT, rewardAt, scheduledAt, supplyLimit } from '../rules.js';
+import { burned, burnedAt, CLOCK_AHEAD, COIN, genesisFor, MAINNET_REWARD, MAX_AHEAD, MAX_BLOCK_SIZE, mined, minFee, NETWORKS, REWARD, REWARD_WAIT, rewardAt, scheduledAt, supplyLimit } from '../rules.js';
 import { balance, makeBlock, memoryStore, mine, mineMany, network, newChain, pay, person } from './helpers.js';
 
 const ana = person('ana');
@@ -142,10 +142,15 @@ test('a block can not be too old or too far ahead', () => {
   const chain = newChain({ now: () => now });
   mineMany(chain, 12);
   assert.throws(() => mine(chain, { time: chain.earliestTime(chain.tip) - 1 }), /time/);
-  const early = makeBlock(chain, { time: now + 601 });
+  // From 1.0.2 a block may be at most 3 minutes ahead of this node's clock (CLOCK_AHEAD). One further ahead waits: it is
+  // tried again later, never marked broken, so nodes with the old 10 minutes and the new 3 can't split for good.
+  assert.equal(CLOCK_AHEAD, 180);
+  const early = makeBlock(chain, { time: now + 181 });
   assert.throws(() => chain.add(early), error => error.later === true && error.cheat === false);
   now += 1;
   chain.add(early);
+  // MAX_AHEAD stays 10 minutes: it is the mainnet's maxBehind, part of its genesis id.
+  assert.equal(MAX_AHEAD, 600);
 });
 
 test('a full block holds 75 payments', () => {

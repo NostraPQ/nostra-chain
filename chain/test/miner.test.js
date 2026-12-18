@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
+import { Chain } from '../chain.js';
 import { Miner } from '../miner.js';
+import { randomxFrom } from '../rules.js';
 import { Queue } from '../queue.js';
-import { newChain, person, until } from './helpers.js';
+import { memoryStore, network, newChain, person, until } from './helpers.js';
 
 test('the miner finds blocks in its own thread and stops when asked', async () => {
   const chain = newChain();
@@ -14,4 +17,75 @@ test('the miner finds blocks in its own thread and stops when asked', async () =
   assert.equal(chain.tip.miner, person('ana').address);
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(chain.tip.height, height);
+});
+
+// "Best try": each thread reports its closest try whenever it gets closer, from the first try on, and every near-miss (a
+// try within 1,000 times the target, worth at least 0.1% of a block). The miner keeps the closest try and the count of
+// near-misses since 00:00 UTC. Nothing is sent anywhere.
+async function thread(target, done) {
+  const job = new Int32Array(new SharedArrayBuffer(4));
+  const tries = new BigInt64Array(new SharedArrayBuffer(8));
+  const worker = new Worker(new URL('../miner-thread.js', import.meta.url), { workerData: { job, tries, index: 0 } });
+  const messages = [];
+  const enough = new Promise(resolve => worker.on('message', message => {
+    if (message.mode) return; // which way it mines (scrypt here), sent first
+    messages.push(message);
+    if (done(messages)) resolve();
+  }));
+  worker.postMessage({ job: 0, header: new Uint8Array(117), target });
+  await enough;
+  Atomics.add(job, 0, 1);
+  await worker.terminate();
+  return messages;
+}
+
+test('a mining thread reports its closest try from the first try on, and every near-miss', { timeout: 60_000 }, async () => {
+  // A block in 10^12 tries: no near-miss here, but the closest try is reported at once and each report is closer.
+  const closer = await thread(2n ** 256n / 10n ** 12n, messages => messages.length >= 3);
+  assert.ok(closer.every(message => message.near === false && message.worth > 0 && message.worth < 0.1), JSON.stringify(closer));
+  assert.ok(closer[1].worth > closer[0].worth && closer[2].worth > closer[1].worth, JSON.stringify(closer));
+  // A block in 100,000 tries: a near-miss in about 100.
+  const near = (await thread(2n ** 256n / 100_000n, messages => messages.some(message => message.near))).find(message => message.near);
+  assert.ok(near.worth >= 0.1 && near.worth < 100, JSON.stringify(near));
+});
+
+test('the miner keeps the closest try and the near-misses of the day, in UTC', async () => {
+  let now = Date.parse('2026-12-15T23:59:00Z');
+  const chain = newChain();
+  const miner = new Miner({ chain, queue: new Queue(chain), address: person('ana').address, threads: 0, now: () => now });
+  assert.deepEqual(miner.best(), { day: '2026-12-15', closest: null, nearMisses: 0 });
+  miner.tried(0.00012); // closer than anything before, but no near-miss
+  assert.deepEqual(miner.best(), { day: '2026-12-15', closest: 0.00012, nearMisses: 0 });
+  miner.tried(0.5, { near: true });
+  miner.tried(14.6, { near: true });
+  miner.tried(2, { near: true });
+  miner.tried(0.03); // not closer: nothing changes
+  assert.deepEqual(miner.best(), { day: '2026-12-15', closest: 14.6, nearMisses: 3 });
+  miner.tried(130, { block: true }); // a block is the closest try, but no near-miss
+  assert.deepEqual(miner.best(), { day: '2026-12-15', closest: 130, nearMisses: 3 });
+  now = Date.parse('2026-12-16T00:00:01Z'); // a new day, in UTC
+  assert.deepEqual(miner.best(), { day: '2026-12-16', closest: null, nearMisses: 0 });
+  miner.tried(0.2, { near: true });
+  assert.deepEqual(miner.best(), { day: '2026-12-16', closest: 0.2, nearMisses: 1 });
+  await miner.close();
+});
+
+// From a network's RandomX switch on (rules.js `randomxFrom`), the miner's threads hash with RandomX and the key of the block
+// they build on; the chain checks each block with RandomX. Light mode here: fast mode's 2 GB dataset is tested in the addon's tests.
+test('past the RandomX switch the miner mines RandomX blocks the chain takes, and says which way it mines', { timeout: 120_000 }, async () => {
+  const chain = new Chain({ network: { ...network, randomx: randomxFrom(3, 1n) }, store: memoryStore() });
+  const miner = new Miner({ chain, queue: new Queue(chain), address: person('ana').address, fast: false });
+  const said = []; // [the block it mines next, what it says right after taking the job]
+  chain.onChange = () => { miner.update(); said.push([chain.tip.height + 1, miner.mode]); };
+  await until(() => chain.tip.height >= 5);
+  await miner.close();
+  assert.equal(miner.mode, 'RandomX, light');
+  // It says the job's work at once, before its threads have started on it (the screen shows it: screen.js).
+  for (const [next, mode] of said) assert.equal(mode.split(',')[0], next >= 3 ? 'RandomX' : 'scrypt', `block ${next}: ${mode}`);
+  assert.ok(said.some(([next]) => next < 3) && said.some(([next]) => next >= 3));
+  assert.equal(chain.tip.miner, person('ana').address);
+  for (let height = 3; height <= 5; height++) {
+    const header = chain.blockBytes(chain.best[height]).subarray(0, 117);
+    assert.ok(chain.workHash(header, height, chain.best[height - 1]) <= chain.network.randomx.start);
+  }
 });

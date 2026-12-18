@@ -72,7 +72,7 @@ test('two new nodes tell each other their version and reward address', async t =
   const [seenByA] = [...a.peers.connections], [seenByB] = [...b.peers.connections];
   assert.deepEqual(seenByB.about, { version, open: false, mining: false, reward: ana.address });
   assert.deepEqual(seenByA.about, { version, open: false, mining: false, reward: null });
-  assert.equal(seenByA.level, 2); // and both can set up a protected link (link.test.js)
+  assert.equal(seenByA.level, 3); // and both can set up a protected link (link.test.js), and mark one-time connections (peers.js)
   assert.equal(a.peers.unnamed, 1);
   assert.equal(b.peers.unnamed, 0);
 });

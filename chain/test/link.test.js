@@ -281,7 +281,7 @@ test('with protected links off, the same wire shows everything, and the nodes wo
   assert.equal(a.peers.key, null);
   assert.ok(tap.all().includes(Buffer.from(a.chain.best[2].header)));
   assert.ok([...tap.seen.out, ...tap.seen.back].every(message => message.type <= TYPES.about));
-  assert.equal(tap.seen.out[0].body[67], 0x82); // its hello says level 2, and with the top bit: no protected links here
+  assert.equal(tap.seen.out[0].body[67], 0x83); // its hello says level 3, and with the top bit: no protected links here
 });
 
 test('a node that protects its links still works with one that cannot, both ways round', async t => {
@@ -403,7 +403,7 @@ test('a changed offer or answer never becomes a link', async t => {
 
 test('someone who rewrites the hellos can push two nodes back to a plain link, unless one takes protected links only', async t => {
   // This is the known limit of "prefer": the hello is not protected. "require" and a node key after --peer close it.
-  const down = message => (message.type === TYPES.hello && message.body[67] === 2 ? { type: message.type, body: Buffer.concat([message.body.subarray(0, 67), Buffer.from([1]), message.body.subarray(68)]) } : undefined);
+  const down = message => (message.type === TYPES.hello && message.body[67] === 3 ? { type: message.type, body: Buffer.concat([message.body.subarray(0, 67), Buffer.from([1]), message.body.subarray(68)]) } : undefined);
   const start = starter(t);
   const a = await start(4304);
   mineMany(a.chain, 3);
@@ -587,7 +587,7 @@ test('a node with protected links off treats their messages as unknown, as older
   const node = await start(4304, [], { links: 'off', banLoopback: true });
   const hand = await byHand(4304);
   const theirs = await hand.next();
-  assert.equal(theirs.body[67], 0x82); // level 2, without protected links
+  assert.equal(theirs.body[67], 0x83); // level 3, without protected links
   await until(() => node.peers.count === 1); // a level 2 hello is welcome: it simply gets a plain link
   hand.send(TYPES.linkOffer, startExchange().offer);
   await isDropped(hand);

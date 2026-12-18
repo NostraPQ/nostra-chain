@@ -16,7 +16,7 @@ let port = 4313;
 
 async function setUp(t) {
   const folder = mkdtempSync(join(import.meta.dirname, '.tmp-'));
-  const node = await startNode({ network, folder, port: 4304, api: ++port });
+  const node = await startNode({ network, folder, port: 4304, api: ++port, trustProxy: true }); // behind a web server, as on nostra.sh
   t.after(async () => {
     await node.close();
     rmSync(folder, { recursive: true, force: true });

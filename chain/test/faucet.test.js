@@ -98,7 +98,7 @@ test('after a restart the chain still knows who had a gift today', async () => {
 });
 
 test('an IPv6 visitor is counted by home network (the first 56 bits), not by single address', () => {
-  const from = ip => visitor({ headers: { 'x-forwarded-for': `6.6.6.6, ${ip}` } });
+  const from = ip => visitor({ headers: { 'x-forwarded-for': `6.6.6.6, ${ip}` } }, true); // a node behind a web server (--trust-proxy)
   assert.equal(from('2001:db8:1:2::1'), from('2001:db8:1:2:ffff:ffff:ffff:ffff'));
   assert.equal(from('2001:DB8:1:2:0:0:0:7'), from('2001:db8:1:2::8'));
   assert.equal(from('2001:db8:0:0:1::5'), from('2001:db8::2:0:0:9'));
@@ -109,8 +109,8 @@ test('an IPv6 visitor is counted by home network (the first 56 bits), not by sin
   assert.equal(from('::ffff:1.2.3.4'), from('1.2.3.4'));
   assert.notEqual(from('::ffff:1.2.3.4'), from('::ffff:1.2.3.5'));
   // What the visitor wrote in front is not trusted, and no address at all is this computer.
-  assert.equal(visitor({ headers: { 'x-forwarded-for': '9.9.9.9, 1.2.3.4' } }), 'visitor 1.2.3.4');
-  assert.equal(visitor({ headers: {} }), 'visitor on this computer');
+  assert.equal(visitor({ headers: { 'x-forwarded-for': '9.9.9.9, 1.2.3.4' } }, true), 'visitor 1.2.3.4');
+  assert.equal(visitor({ headers: {} }, true), 'visitor on this computer');
 });
 
 test('the API gives coins, and describes the network for the testnet page', async t => {

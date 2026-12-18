@@ -1,5 +1,5 @@
 // Shared by the tests. Keys come from fixed seeds, so they are worthless on purpose.
-import { encodeHeader, paymentsHash, powHash } from '../block.js';
+import { encodeHeader, paymentsHash } from '../block.js';
 import { concat } from '../bytes.js';
 import { Chain } from '../chain.js';
 import { createKeys, keysAddress, signKeyChange, signPayment } from '../payment.js';
@@ -64,7 +64,7 @@ export function makeBlock(chain, { parent = chain.tip, miner = person('miner').a
   const target = chain.nextTarget(parent, header.time);
   for (let nonce = 0n; ; nonce++) {
     const bytes = encodeHeader({ ...header, nonce });
-    if (powHash(bytes) <= target) return concat(bytes, body ?? concat(...payments));
+    if (chain.workHash(bytes, parent.height + 1, parent) <= target) return concat(bytes, body ?? concat(...payments));
   }
 }
 

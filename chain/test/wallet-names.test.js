@@ -148,7 +148,7 @@ test('overview, send that waits for its block, and tx with both signatures check
 
   // In a block: tx shows where, who (with the wallets' names), and that both signatures hold.
   const shown = await wallet('tx', `0x${sent.id}`);
-  assert.match(shown, /Status\s+✓ In block #22\s+1 confirmation\n/);
+  assert.match(shown, /Status\s+✓ In block #22\s+1 confirmation, the node says\n/);
   assert.match(shown, /Amount\s+2 N/);
   assert.match(shown, /Fee\s+0\.001321 N/);
   assert.match(shown, new RegExp(`From\\s+${main}  \\(main\\)`));
@@ -191,7 +191,7 @@ test('overview, send that waits for its block, and tx with both signatures check
   block();
   const afterChange = JSON.parse(await wallet('tx', later.id, '--json'));
   assert.deepEqual(afterChange.signatures, { 'ML-DSA-65': true, 'SLH-DSA-SHA2-128s': true, keys: 'changed' });
-  assert.match(await wallet('tx', later.id), /Public keys\s+kept by the chain since the sender’s key change \(generation 1\)/);
+  assert.match(await wallet('tx', later.id), /Public keys\s+kept by the chain since the sender’s key change \(the node’s word\)/);
 
   // Read commands as JSON.
   const balance = JSON.parse(await wallet('balance', '--json'));

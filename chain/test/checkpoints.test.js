@@ -64,3 +64,21 @@ test('a chain saved before a checkpoint existed still loads, and without checkpo
   assert.equal(plain.tip.height, 5);
   assert.equal(plain.checkpointHeight(), 0);
 });
+
+// Outside report, 17 Dec (181): a made-up chain that stops below the newest checkpoint, deeper than the reorganisation
+// limit, must never count as caught up: else the real branch, which holds the checkpoint, is refused as too deep.
+test('a chain without the newest checkpoint is never caught up, so the real branch through it still wins', () => {
+  const real = newChain();
+  mineMany(real, 12);
+  const fake = newChain();
+  mineMany(fake, 8, { miner: person('eve').address }); // 8 blocks: deeper than the limit of 6, below the checkpoint at 10
+  const chain = newChain({ network: { ...network, checkpoints: { 10: real.best[10].id } } });
+  for (const entry of fake.best.slice(1)) chain.add(fake.blockBytes(entry));
+  chain.alone = false; // its only other node says it has no more work: as after the start
+  assert.equal(chain.tip.height, 8);
+  assert.equal(chain.synced(), false, 'the newest checkpoint is not in its chain');
+  for (const entry of real.best.slice(1)) chain.add(real.blockBytes(entry));
+  assert.equal(chain.tip.id, real.tip.id);
+  assert.equal(chain.checkpointHeight(), 10);
+  assert.equal(chain.synced(), true);
+});

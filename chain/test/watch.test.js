@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { startNode } from '../node.js';
+import { rewardAt } from '../rules.js';
 import { wantsScreen } from '../screen.js';
 import { mineMany, network, person, until } from './helpers.js';
 
@@ -29,6 +30,10 @@ test('the live screen shows the mark, the stats, the miner and the newest blocks
   // The blocks its own miner found are marked; the two made here pay the same address but weren't mined by the node.
   assert.ok(status.mining.thisNode >= 1 && status.mining.thisNode === status.mining.blocks - 2);
   assert.ok(Array.isArray(status.mining.history));
+  // For the odds (odds.js): the next block's reward, and the closest try of the day (here every try is a block).
+  assert.equal(status.mining.reward, String(rewardAt(network, status.height + 1)));
+  assert.equal(status.mining.best.day, new Date().toISOString().slice(0, 10));
+  assert.ok(status.mining.best.closest >= 100 && status.mining.best.nearMisses === 0, JSON.stringify(status.mining.best));
   const blocks = await (await fetch('http://127.0.0.1:4319/api/blocks?limit=5')).json();
   assert.equal(blocks[0].thisNode, undefined);
   assert.equal(blocks.at(-1).thisNode, true);
@@ -52,7 +57,11 @@ test('the live screen shows the mark, the stats, the miner and the newest blocks
     assert.match(text, /★ this node/);
     assert.match(text, /Last 30 min +[▁▂▃▄▅▆▇█]+/);
     assert.match(text, /Waiting +0 payments/);
-    assert.match(text, /Next block/);
+    assert.match(text, /Block every/);
+    assert.match(text, /Next 24 h/);
+    assert.match(text, /Per day/);
+    assert.match(text, /Closest try +a block/); // "today" too, from 80 columns
+    assert.match(text, /Near-misses +0 today/);
     assert.match(text, /Spendable/);
     assert.match(text, /── LOG/);
     assert.match(text, /\d\d:\d\d:\d\d +■ #\d+/); // a block line with its time
@@ -119,6 +128,53 @@ test('a node that does not mine shows the node panel: peers, height, sync, block
   const status = await (await fetch('http://127.0.0.1:4397/api/status')).json();
   assert.deepEqual([status.mining, status.relayed, status.public], [null, { in: 0, out: 0 }, false]);
   const text = await screen(4397, '--frame', '100');
-  for (const word of [/── NODE/, /Height\s+3\b/, /Peers\s+0/, /Relayed\s+0 blocks sent\s+0 received/, /Uptime/, /Public\s+no/, /Full node/]) assert.match(text, word);
+  for (const word of [/── NODE/, /Height\s+3\b/, /Peers\s+0/, /Relayed\s+0 out\s+0 in/, /up \d+s/, /Reach\s+outgoing only/, /Full node/]) assert.match(text, word); // one screen for both: the node's part (1.0.2)
   for (const word of [/Hashrate/, /Earned/, /MINER/, /Last 30 min/]) assert.doesNotMatch(text, word);
+});
+
+test('one screen for a node and a miner: loading the chain, Veil mode, and plain characters only', async t => {
+  const { createServer } = await import('node:http');
+  const { freePort } = await import('./helpers.js');
+  const mining = { address: ana.address, threads: 2, hashrate: 0, average: 0, blocks: 0, thisNode: 0, earned: '0', spendable: '0', history: [] };
+  const status = {
+    network: 'nostra-mainnet-1', height: 724, tip: 'ab'.repeat(32), difficulty: '84522782', peers: 17, links: { protected: 7 }, synced: false, miningPaused: true,
+    loading: true, waiting: 0, uptime: 600, relayed: { in: 1129, out: 547 }, public: false, veil: false, sync: { work: '15812780713', best: '43131454409' }, mining,
+  };
+  const answers = { status, network: { id: 'nostra-mainnet-1', name: 'nostra-mainnet-1', version: '1.0.2', blockTime: 'About 60 seconds' }, blocks: [], stats: { power: 1480000 } };
+  const server = createServer((request, response) => {
+    const key = request.url.replace('/api/', '').split(/[/?]/)[0];
+    response.writeHead(key in answers ? 200 : 404, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(answers[key] ?? { error: 'no' }));
+  });
+  const port = await freePort();
+  await new Promise(done => server.listen(port, '127.0.0.1', done));
+  t.after(() => server.close());
+  const draw = async (width, env = {}) => (await run(process.execPath, [join(import.meta.dirname, '..', 'watch.js'), '--api', String(port), '--frame', String(width)], { env: { ...process.env, NO_COLOR: '1', ...env } })).stdout;
+  let text = await draw(120);
+  assert.match(text, /── NODE ─+ … loading the chain 36\.7% ──/);
+  assert.match(text, /Loading the chain\s+█+░+\s+36\.7%\s+block 724/);
+  assert.match(text, /This node +counts once synced/, 'a miner that waits has found nothing yet');
+  assert.match(text, /Peers +17 +\(7 protected\)/);
+  assert.match(text, /── MINER ─+ 2 threads ──/);
+  // Synced, in Veil mode: the node says how it reaches the others.
+  Object.assign(status, { synced: true, miningPaused: false, loading: false, veil: true, sync: { work: '1', best: '1' } });
+  text = await draw(100);
+  assert.match(text, /── NODE ─+ ● synced ──/);
+  assert.match(text, /Reach +Veil mode \(through Tor\)/);
+  assert.doesNotMatch(text, /anonym/i);
+  // The mining line names the work it does: scrypt, and RandomX once the miner says so (mining.mode, from the switch on).
+  assert.match(text, /Mining #725 .* scrypt [0-9a-f]{12}/);
+  mining.mode = 'RandomX, fast';
+  text = await draw(100);
+  assert.match(text, /Mining #725 .* RandomX [0-9a-f]{12}/);
+  assert.doesNotMatch(text, /scrypt [0-9a-f]{12}/);
+  delete mining.mode;
+  // A terminal without box drawing or braille (NOSTRA_ASCII=1, or the Linux console): plain characters, every line still fits.
+  for (const width of [60, 80, 100]) {
+    const plain = await draw(width, { NOSTRA_ASCII: '1' });
+    assert.doesNotMatch(plain, /[^\x00-\x7f]/, `only plain characters at ${width} columns`);
+    assert.ok(plain.trimEnd().split('\n').every(line => line.length <= width), `every line fits ${width} columns`);
+    assert.match(plain, /N {2}O {2}S {2}T {2}R {2}A/);
+    assert.match(plain, /-- NODE -+ \* synced --/);
+  }
 });
