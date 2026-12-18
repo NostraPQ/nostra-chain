@@ -27,6 +27,10 @@ on:
         description: 'The version it must be. Empty: the version in this repository'
         type: string
         default: ''
+      tag:
+        description: 'For installer-from-github: the release to install from, like v1.1.0-rc1. Empty: v1.1.0'
+        type: string
+        default: ''
   schedule:
     - cron: '17 5 * * *' # every day, 05:17 UTC
 
@@ -37,7 +41,7 @@ env:
   WHAT: ${{ inputs.what || 'installer' }}
   NETWORK: ${{ inputs.network || 'mainnet' }}
   VERSION: ${{ inputs.version }}
-  RELEASE: https://github.com/NostraPQ/nostra-chain/releases/download/v1.0.1 # for installer-from-github
+  RELEASE: https://github.com/NostraPQ/nostra-chain/releases/download/${{ inputs.tag || 'v1.1.0' }} # for installer-from-github
   NOSTRA_PASSWORD: a throwaway password for this check # the wallet made here is thrown away with the computer
 
 jobs:
@@ -135,6 +139,21 @@ jobs:
             const said = execSync('nostra version', { encoding: 'utf8' }).trim();
             console.log(`It says "${said}", and it should say "${wanted}".`);
             if (said !== wanted) process.exit(1);
+          })();
+
+      - name: RandomX works on this computer (from 1.1.0)
+        if: ${{ !cancelled() }}
+        shell: node {0}
+        run: |
+          (async () => {
+            const path = require('node:path'), os = require('node:os'), fs = require('node:fs'), { pathToFileURL } = require('node:url');
+            const file = path.join(process.env.NOSTRA_HOME || path.join(os.homedir(), 'nostra'), 'app', 'chain', 'randomx.js');
+            if (!fs.existsSync(file)) return console.log('This version has no RandomX.');
+            const { randomx } = await import(pathToFileURL(file));
+            const text = value => new TextEncoder().encode(value);
+            const hash = Buffer.from(randomx().hash(text('test key 000'), text('This is a test'))).toString('hex');
+            console.log(`RandomX on ${process.platform}-${process.arch}: ${hash}`);
+            if (hash !== '639183aae1bf4c9a35884cb46b09cad9175f04efd7684e7262a0ac1c2f0b4e3f') process.exit(1); // RandomX's own test vector
           })();
 
       - name: It makes a wallet and opens it again
