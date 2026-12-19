@@ -86,23 +86,42 @@ export const coins = units => {
 // One line from the node's /api/status, under 80 columns: the time, the block height and where the sync is, peers,
 // hashrate, blocks this node found on the best chain and what the address earned, and uptime.
 //   13:45:53  #1,204  synced  peers 3  98 H/s  found 2  earned 20 N  up 1h02m
+// From 1.2.2, while a node loads or syncs the chain: "block X of Y, about N min left", from the network's height (sync.height:
+// "of about Y" while it is projected from the newest header's time, sync.exact false) and how fast the chain grows here
+// (sync.pace, blocks a minute). Null when there is nothing left to fetch.
+export const syncLeft = status => {
+  const here = Number(status.height ?? 0), there = Number(status.sync?.height ?? 0), pace = Number(status.sync?.pace ?? 0);
+  if (!(there > here)) return null;
+  const minutes = pace > 0 ? Math.max(1, Math.ceil((there - here) / pace)) : null;
+  const n = v => v.toLocaleString('en-GB');
+  const time = minutes === null ? '' : minutes < 120 ? `, about ${n(minutes)} min left` : `, about ${n(Math.round(minutes / 60))} h left`;
+  return `block ${n(here)} of ${status.sync?.exact === false ? 'about ' : ''}${n(there)}${time}`;
+};
+
 export const statusLine = (status, now = new Date()) => {
   const time = now.toTimeString().slice(0, 8);
   const m = status.mining;
   const work = status.sync && BigInt(status.sync.best || 0) > 0n ? Number((BigInt(status.sync.work) * 1000n) / BigInt(status.sync.best)) / 10 : null;
-  const state = m && status.miningPaused && status.loading ? `loading the chain${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`
+  const left = syncLeft(status);
+  const state = m && status.miningPaused && status.loading ? (left ? `loading the chain: ${left}` : `loading the chain${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`)
     : m && status.miningPaused ? 'mining paused, no peers'
     : !status.peers ? 'no peers yet'
-    : status.synced === false ? `syncing${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`
+    : status.synced === false ? (left ? `syncing: ${left}` : `syncing${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`)
     : 'synced';
-  const parts = [`#${Number(status.height ?? 0).toLocaleString('en-GB')}`, state, `peers ${status.peers ?? 0}`];
+  // With "block X of Y" the height is in the words already: no #height in front, so the line stays under 80 columns.
+  const parts = [...(left && state !== 'synced' ? [] : [`#${Number(status.height ?? 0).toLocaleString('en-GB')}`]), state, `peers ${status.peers ?? 0}`];
   // While syncing, blocks mined on the old tip are counted for a moment and then dropped: show no count until synced.
   // While loading the chain, the miner waits, so there is nothing to count yet.
-  if (m && state.startsWith('loading')) parts.push('mining starts when it is complete');
+  // While loading, the miner waits: no rate or count yet, and with "block X of Y" the words say all there is.
+  if (m && state.startsWith('loading')) { if (!left) parts.push('mining starts when it is complete'); }
   else if (m) parts.push(rate(m.hashrate), ...(state.startsWith('syncing') ? ['found: once synced']
     : [`found ${m.thisNode ?? 0}`, ...(m.earned !== undefined ? [`earned ${coins(m.earned)} N`] : [])]));
-  parts.push(`up ${span(status.uptime ?? 0)}`);
-  return `${time}  ${light(parts.join('  '))}`;
+  if (!(left && state !== 'synced')) parts.push(`up ${span(status.uptime ?? 0)}`);
+  // Under 80 columns: a long "block X of about Y" line first drops the peer count, then "loading the chain:" becomes "loading:".
+  let text = parts.join('  ');
+  if (left && time.length + 2 + text.length > 80) text = parts.filter(part => !part.startsWith('peers ')).join('  ');
+  if (time.length + 2 + text.length > 80) text = text.replace('loading the chain: ', 'loading: ');
+  return `${time}  ${light(text)}`;
 };
 
 export const guide = network => `First run: this will make a wallet for your ${coinOf(network)}.

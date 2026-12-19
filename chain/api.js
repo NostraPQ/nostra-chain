@@ -6,7 +6,7 @@ import { decodeAddress } from './address.js';
 import { HEADER_SIZE, minerTagged } from './block.js';
 import { fromHex, fromNumber, toHex } from './bytes.js';
 import { Limits, visitor } from './limits.js';
-import { HOST } from './peers.js';
+import { HOST, networkHeight } from './peers.js';
 import { PAYMENT_SIZE } from './payment.js';
 import { Refused, TooMany } from './refused.js';
 import { workOf } from './difficulty.js';
@@ -88,6 +88,16 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       throw new Problem(400, `Send JSON like { "${name}": "..." }, with the signed ${what} as lowercase hex.`);
     }
   };
+  // How fast the chain grows here, in blocks a minute over the last 90 s or so, for "about N min left" while it syncs (1.2.2).
+  // Sampled when the status is read; nothing is kept but the samples.
+  const paces = [];
+  const pace = () => {
+    const now = Date.now(), height = node.chain.tip.height;
+    if (!paces.length || now - paces.at(-1).at >= 5000) paces.push({ at: now, height });
+    while (paces.length > 2 && now - paces[0].at > 90_000) paces.shift();
+    const first = paces[0];
+    return now - first.at >= 10_000 ? Math.round(((height - first.height) * 60_000) / (now - first.at)) : 0;
+  };
   const blockView = entry => {
     const { height, id, time, miner, count, size, difficulty, fees, reward } = entry;
     return {
@@ -111,10 +121,16 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       tip: chain.tip.id,
       difficulty: String(workOf(chain.nextTarget(chain.tip))),
       peers: peers.count,
+      // From 1.2.2: the connected nodes by the version each one announced (its "about" message), for checks before a switch.
+      // Counts only, never an address. "unknown": a node that announced none yet.
+      peerVersions: [...peers.connections].filter(peer => peer.ready).reduce((all, peer) => {
+        const version = peer.about?.version ?? 'unknown';
+        return { ...all, [version]: (all[version] ?? 0) + 1 };
+      }, {}),
       links: { mode: peers.links, protected: peers.protected, plain: peers.count - peers.protected }, // how many of those nodes are on a protected link (link.js)
       known: peers.book.size, // addresses of other nodes this node has heard of or reached (peers.js)
       nodeKey: peers.key?.id ?? null, // names this node on protected links: another node can be told to expect it (--peer address#key)
-      sync: { work: String(chain.tip.work), best: String(peers.knownWork > chain.tip.work ? peers.knownWork : chain.tip.work) }, // how far a sync has come
+      sync: { work: String(chain.tip.work), best: String(peers.knownWork > chain.tip.work ? peers.knownWork : chain.tip.work), ...networkHeight(peers.newestKnown, Math.floor(Date.now() / 1000), chain.network.blockSeconds), pace: pace() }, // how far a sync has come; from 1.2.2 the network's height (estimated until `exact`) and blocks a minute here
       synced: chain.synced() && !peers.behind(), // false while this node still has blocks to fetch, however long that takes, or after a while with no other node
       miningPaused: Boolean(paused()), // true on a public network while this node has no other node to talk to, or is still loading the chain
       loading: paused() === 'loading', // true while mining waits for the chain to be complete (node.js `paused`)

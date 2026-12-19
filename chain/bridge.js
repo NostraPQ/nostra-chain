@@ -1,7 +1,7 @@
 // The bridge rule: how every Nostra node checks a release from the reserve. Spec: bridge/SPEC.md §5–§8.
 //
-// One way only: $NOSTRA locked in the vault on Robinhood Chain → N out of the reserve, 2 $NOSTRA = 1 N. There is
-// no form, state or function for the way back.
+// The bridge's way in: $NOSTRA locked in the vault on Robinhood Chain → N out of the reserve, 2 $NOSTRA = 1 N. The way
+// back runs outside this rule (vault v2's bridge-outs): there is no form, state or function for it here.
 //
 // Two item kinds go in a block body after the payments' forms 1–4, and only on a network whose rules have a `bridge`
 // section, from its height `from`:

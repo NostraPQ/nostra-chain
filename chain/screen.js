@@ -3,6 +3,7 @@
 //   in watch.js, for a node that's already running (Ctrl+C then stops only the screen).
 // Piped into a file or a service log, watch.js prints one plain line for each block and event instead.
 // Colour follows the terminal: full colour where it says so, 256 colours otherwise, none with NO_COLOR.
+import { syncLeft } from './cli.js';
 import { oddsOf, oddsWords, worthWords } from './odds.js';
 import { amber, ascii, blue, bold, colours, cut, dim, gold, green, light, lilac, pad, plainGlyphs, red, tag, visible, width } from './style.js';
 
@@ -323,7 +324,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     const filled = Math.floor(share * bar);
     // A miner that waits for the chain says so; a node that only catches up a few blocks is just syncing.
     const loading = s.loading && minerOf(s);
-    const line = `  ${light(SPIN[frame % SPIN.length])} ${bold(loading ? 'Loading the chain' : 'Syncing')}  ${lilac('█'.repeat(filled))}${dim('░'.repeat(bar - filled))}  ${bold(`${(share * 100).toFixed(1)}%`)}  ${dim(`block ${thousands(s.height)}`)}`;
+    const line = `  ${light(SPIN[frame % SPIN.length])} ${bold(loading ? 'Loading the chain' : 'Syncing')}  ${lilac('█'.repeat(filled))}${dim('░'.repeat(bar - filled))}  ${bold(`${(share * 100).toFixed(1)}%`)}  ${dim(syncLeft(s) ?? `block ${thousands(s.height)}`)}`;
     const after = dim('  ·  mining starts when it is complete');
     return loading && width(line) + width(after) <= size ? line + after : line;
   }
@@ -334,7 +335,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     if (syncing) return syncing;
     const m = minerOf(s);
     if (!m) return `  ${lilac(SPIN[frame % SPIN.length])} ${bold('Full node')}  ${dim('checks every block and payment, and passes them on to its peers')}`;
-    if (s.loading) return `  ${amber(SPIN[frame % SPIN.length])} ${bold('Loading the chain')}  ${dim('mining starts when it is complete')}`;
+    if (s.loading) return `  ${amber(SPIN[frame % SPIN.length])} ${bold('Loading the chain')}  ${dim(syncLeft(s) ?? 'mining starts when it is complete')}`;
     if (s.miningPaused && settling(s)) return `  ${amber(SPIN[frame % SPIN.length])} ${bold('Finding peers')}  ${dim('mining starts as soon as another node connects')}`;
     if (s.miningPaused) return `  ${amber('❚❚')} ${bold('Mining paused')}  ${dim('no other node to talk to; it starts again by itself')}`;
     const since = state.blocks[0] ? Math.max(0, Date.now() / 1000 - state.blocks[0].time) : 0;
@@ -458,7 +459,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     if (state.error) console.error(state.error);
     else {
       const s = state.status;
-      console.log(`${stamp()}  ${s.network}  block ${s.height}  peers ${s.peers}  ${s.loading ? 'loading the chain' : s.miningPaused || !s.peers ? (settling(s) ? 'finding peers' : minerOf(s) ? 'mining paused: no peers' : 'no peers') : s.synced === false ? 'catching up' : 'synced'}`);
+      console.log(`${stamp()}  ${s.network}  block ${s.height}  peers ${s.peers}  ${s.loading ? `loading the chain${syncLeft(s) ? `: ${syncLeft(s)}` : ''}` : s.miningPaused || !s.peers ? (settling(s) ? 'finding peers' : minerOf(s) ? 'mining paused: no peers' : 'no peers') : s.synced === false ? 'catching up' : 'synced'}`);
       for (const entry of state.log.slice(-5)) console.log(plainGlyphs(`${stamp(entry.ms)}  ${visible(entry.text)}`));
     }
     timers.push(setInterval(poll, 2000));

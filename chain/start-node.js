@@ -131,7 +131,9 @@ try {
   if (proxy && values.public) throw new Error('--proxy and --public do not go together: a node that hides behind a proxy cannot also accept other nodes.');
   for (const address of values.reserve) if (!isIP(address)) throw new Error('--reserve must be an IP address, like 203.0.113.7.');
   if (values.links && !['off', 'prefer', 'require'].includes(values.links)) throw new Error('--links must be prefer, require or off.');
-  const peers = values.peer.length ? values.peer : network.seeds ?? []; // the network's own seed nodes, when no --peer is given
+  // The network's own seed nodes, when no --peer is given. In Veil mode (--proxy, from 1.2.2) its onion seeds: through Tor only
+  // they can be reached (rules.js ONION_SEEDS).
+  const peers = values.peer.length ? values.peer : (proxy && network.onionSeeds?.length ? network.onionSeeds : network.seeds ?? []);
   // Nodes we connect to by IP address get a reserved place too, for when they connect to us.
   const reserve = [...values.reserve, ...peers.map(peer => readPeer(peer).host).filter(host => isIP(host) && host !== '127.0.0.1')];
   const port = number('port', values.port ?? String(network.port), 65535);

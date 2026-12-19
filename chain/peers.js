@@ -31,6 +31,14 @@ export const HOST = '127.0.0.1'; // this computer only
 
 // Another node is a port on this computer, or an address like node.example.org:4300. With "#" and a node key's 64
 // characters after it, this node only talks to it over a protected link, and only if it proves that key.
+// The network's height now, from the newest header this node has checked (1.2.2): nodes say only how much work their chain
+// has, never its height, so it is that header's height plus one block for every `blockSeconds` since its time (blocks are
+// aimed at that pace; the mainnet has kept 59 to 61 s). `exact` once that header is less than 10 block times old.
+export function networkHeight({ height, time }, now, blockSeconds) {
+  const late = Math.max(0, Math.floor((now - time) / blockSeconds));
+  return { height: height + late, exact: late < 10 };
+}
+
 export function readPeer(text) {
   const [, host = HOST, port, key] = /^(?:([a-z0-9.-]+):)?(\d{1,5})(?:#([0-9a-f]{64}))?$/i.exec(text) ?? [];
   if (!port || Number(port) < 1 || Number(port) > 65535) throw new Error('--peer must be a port, or an address like node.example.org:4300. A node key can follow it: node.example.org:4300#<64 characters>.');
@@ -55,6 +63,7 @@ const AHEAD = 16; // blocks asked for ahead of the one being checked while catch
 const BAN = 24 * 60 * 60 * 1000; // how long a node that broke a rule is shut out, in milliseconds
 const MAX_BANS = 10_000;
 const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
+const BREATH_MS = 40; // the longest the node works through messages before the API and the screen get a turn (1.2.2)
 const PAYMENT_RATE = 20; // payments a second one node may send us, on average
 const PAYMENT_BURST = 200; // ... and at once, enough for a whole queue after hello
 const MAX_STRIKES = 5; // payments with bad signatures before a node is banned
@@ -200,8 +209,8 @@ const plain = address => (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address) ? address
 // `find`: look for more nodes than the ones given in `peers`, and tell nodes that ask where nodes are. Then the node
 // keeps up to `outbound` nodes it dialled itself, and remembers where it found nodes in `file` for its next start.
 export class Peers {
-  constructor({ chain, queue, submit, port, peers = [], log = () => {}, planned = MAX_PLANNED, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, proxy = null, maxPerHome = open ? 8 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false, links = LINKS, key, find = false, outbound = OUTBOUND, findEvery = 5000, askEvery = 10 * 60_000, shareEvery = 60_000, retryKnown = 10 * 60_000, selfWait = 10 * 60_000, file }) {
-    Object.assign(this, { chain, queue, submit, port, log, planned, retry, keepalive, patience, batch, maxInbound, open, proxy, maxPerHome, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal, links, find, outbound, findEvery, askEvery, shareEvery, retryKnown, selfWait, file });
+  constructor({ chain, queue, submit, port, peers = [], log = () => {}, planned = MAX_PLANNED, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, proxy = null, maxPerHome = open ? 8 : maxInbound, onionPlaces = open ? 32 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false, links = LINKS, key, find = false, outbound = OUTBOUND, findEvery = 5000, askEvery = 10 * 60_000, shareEvery = 60_000, retryKnown = 10 * 60_000, selfWait = 10 * 60_000, file }) {
+    Object.assign(this, { chain, queue, submit, port, log, planned, retry, keepalive, patience, batch, maxInbound, open, proxy, maxPerHome, onionPlaces, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal, links, find, outbound, findEvery, askEvery, shareEvery, retryKnown, selfWait, file });
     if (!MODES.includes(links)) throw new Error(`Protected links can be ${MODES.join(', ')}.`);
     if (links === 'off' && [...peers].some(to => readPeer(String(to)).key)) throw new Error('A node key after --peer needs protected links, and they are turned off.');
     if (proxy && open) throw new Error('A node that connects through a proxy cannot accept other nodes: --public and --proxy do not go together.');
@@ -231,6 +240,7 @@ export class Peers {
     this.maxUnsent = Math.max(MAX_UNSENT, maxBlockSizeOf(chain.network) + 2_000_000);
     // Where nodes are: "address:port" -> { good: when this node last reached a node there (0: never), tried, fails }.
     this.book = new Map();
+    this.lastBreath = performance.now(); // the last time the message loops let the rest of the node run (talk)
     // Addresses and dial targets that answered with this node's own greeting, and until when they wait. The greeting
     // proves nothing, so it is never final (report I5): long enough that a node listed among its own seeds doesn't keep
     // dialling itself, short enough that whoever answers a dial can't cut a node off from it until a restart.
@@ -245,6 +255,17 @@ export class Peers {
   // The most work we have reason to believe another node's chain has: what a node we chose says (one we connected
   // to, or one with a reserved place), or what any node has proved by sending headers with that work. A stranger's
   // word alone doesn't count, so nobody can make this node look behind. Not a rule: only for `behind` and the status.
+  // The newest block any node has shown this node so far (its header, checked), at least our own tip (1.2.2). Headers come
+  // 500 at a time, so its height is not the network's: networkHeight() projects it to now.
+  get newestKnown() {
+    let newest = this.chain.tip;
+    for (const peer of this.connections) {
+      const last = peer.ready && !peer.far ? peer.sync?.last : null;
+      if (last && last.height > newest.height) newest = last;
+    }
+    return newest;
+  }
+
   get knownWork() {
     let most = 0n;
     for (const peer of this.connections) {
@@ -267,7 +288,10 @@ export class Peers {
       const reserved = this.reserve.has(from);
       const inbound = [...this.connections].filter(peer => !peer.dialled);
       if (this.banned(from)) return socket.destroy();
-      if (!reserved && inbound.filter(peer => peer.from === from).length >= this.maxPerHome) return socket.destroy(); // one visitor can't take every place
+      // One visitor can't take every place. From 1.2.2 the visitors from this computer, which are the onion service's (Tor hands
+      // every onion visitor over from 127.0.0.1), share their own cap, `onionPlaces`, not the 8 of one address.
+      const cap = LOOPBACK.test(plain(socket.remoteAddress ?? '')) ? this.onionPlaces : this.maxPerHome;
+      if (!reserved && inbound.filter(peer => peer.from === from).length >= cap) return socket.destroy();
       if (inbound.length >= this.maxInbound) {
         const victim = this.leastUseful(inbound, reserved);
         if (victim) {
@@ -363,6 +387,13 @@ export class Peers {
         }
         if (peer.spare) break; // this node hung up on purpose: what the other side sent meanwhile is not read
         await drained(socket); // a node that doesn't read its answers gets no more of them
+        // From 1.2.2: a node syncing takes block after block from its peers' buffers without a break (each costs a work
+        // check and signatures, 15 to 55 ms), so the API and the screen waited seconds. Once 40 ms have gone by without a
+        // turn for the rest of the node (one clock for all peers), this connection lets it run before the next message.
+        if (performance.now() - this.lastBreath > BREATH_MS) {
+          await breathe();
+          this.lastBreath = performance.now();
+        }
       }
     } catch (error) {
       if (error instanceof Refused) {
@@ -742,7 +773,10 @@ export class Peers {
       if (peer.dialled !== undefined && isIPv4(host)) taken.add(`${host}:${readPeer(String(peer.dialled)).port}`);
     }
     const waits = entry => (entry.tried ? Math.min(6 * 60 * 60_000, this.retryKnown * 2 ** Math.min(entry.fails, 10)) : 0);
-    const free = [...this.book].filter(([key, entry]) => !taken.has(key) && now - entry.tried >= waits(entry) && !this.banned(home(readPeer(key).host)));
+    // In Veil mode (from 1.2.2) only onion addresses: an IP address through Tor would leave through an exit, and Hostinger,
+    // like many hosts, drops traffic from Tor exits.
+    const free = [...this.book].filter(([key, entry]) => !taken.has(key) && now - entry.tried >= waits(entry) && !this.banned(home(readPeer(key).host))
+      && (!this.proxy || /\.onion$/i.test(readPeer(key).host)));
     const worked = free.filter(([, entry]) => entry.good);
     const heard = free.filter(([, entry]) => !entry.good);
     // A node that claimed an address and is connected right now is checked first: its address is the most useful.

@@ -40,7 +40,7 @@ export const FLAT_REWARD = { first: REWARD, halving: 0, tail: 0n }; // the testn
 // pass, and the burn keeps the real total under 875 million.
 export const MAINNET_REWARD = { first: 500_000_000n * COIN / (2n * 2_102_400n), halving: 2_102_400, tail: 0n, burn: 25 };
 
-// The reserve, decided 8 December 2026: 500 million coins set aside in mainnet's first block for the one-way swap.
+// The reserve, decided 8 December 2026: 500 million coins set aside in mainnet's first block for the bridge's way in.
 // It is a number in the rules and nothing else. It has no address and no keys, so no payment can move it, and the
 // mining rewards never touch it. From 1.0.2 one rule pays out of it, from block MAINNET_BRIDGE_FROM on: the bridge
 // (bridge.js), only for release batches signed by 5 of the 7 bridge signers. Every node has to take that release.
@@ -216,6 +216,15 @@ NETWORKS.rehearsal = mainnetLike('Nostra mainnet rehearsal', 'nostra-rehearsal-1
 // Until then no node can run on it, and no wallet can sign for it. The seeds are several, on separate servers.
 const MAINNET_START = Date.UTC(2026, 11, 14, 14, 38, 5) / 1000; // 2026-12-14T14:38:05Z
 export const MAINNET_SEEDS = ['seed1.nostra.sh:4200', 'seed2.nostra.sh:4200', 'seed3.nostra.sh:4200'];
+// From 1.2.2: our seeds as Tor onion services (19 Dec 2026), the seeds of a node in Veil mode (--proxy) that names no --peer.
+// A node behind Tor reaches our seeds only here (Hostinger drops traffic from Tor exits). The onion keys stay on each seed.
+export const MAINNET_ONION_SEEDS = [
+  'bowkc2zur4qvejjvne573z6xjinft4uqqw3rtgjkw325es4zere5r6ad.onion:4200', // seed1
+  'qgwpbtmk5ffpsueltapmiycbtdm32f76oauyjygis5ucnsjzhgxqj4ad.onion:4200', // seed2
+  'k4qzgibmmgrezqcludce232vwoo6tphixo2p2leklj4efafvezugaiid.onion:4200', // seed3
+];
+export const TESTNET_ONION_SEEDS = ['bowkc2zur4qvejjvne573z6xjinft4uqqw3rtgjkw325es4zere5r6ad.onion:4300']; // seed1, the testnet seed
+NETWORKS.testnet.onionSeeds = TESTNET_ONION_SEEDS; // not part of the genesis (genesisFor reads none of it)
 // 1.0.0 was made before the first block, so it had none of these. Every release after it
 // adds a checkpoint and sets the lowest work to the chain's work at it: `node checkpoint.js` proposes both from two
 // nodes, and `node checkpoint.js --check` refuses a release whose newest one is more than two weeks of blocks old.
@@ -226,6 +235,7 @@ export const MAINNET_CHECKPOINTS = {
 };
 export const MAINNET_MIN_WORK = 1_206_496_316_679n; // the chain's work at block 5820
 if (MAINNET_START) NETWORKS.mainnet = mainnetLike('Nostra', 'nostra-mainnet-1', MAINNET_START, { seeds: MAINNET_SEEDS, checkpoints: MAINNET_CHECKPOINTS, minWork: MAINNET_MIN_WORK, test: false, coin: 'N' });
+if (NETWORKS.mainnet) NETWORKS.mainnet.onionSeeds = MAINNET_ONION_SEEDS;
 
 for (const network of Object.values(NETWORKS)) network.genesis = genesisFor(network);
 
