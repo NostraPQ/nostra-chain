@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { help, guide, kindOf, addressFrom, banner, noMiningHint, optionProblem, statusLine } from '../cli.js';
+import { help, guide, kindOf, addressFrom, banner, noMiningHint, optionProblem, statusLine, syncLeft } from '../cli.js';
 import { DEFAULT_NETWORK, mainnetLike, NETWORKS } from '../rules.js';
 const HELP = help(NETWORKS[DEFAULT_NETWORK], DEFAULT_NETWORK);
 // A stand-in for mainnet's entry, with another start time.
@@ -196,4 +196,26 @@ test('the hint shows when nostra mine runs without a terminal, and not for a pla
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('(1.2.2) while loading or syncing, the line says block X of Y and about how many minutes are left, under 80 columns', () => {
+  const loading = { height: 2337, peers: 6, uptime: 77, synced: false, miningPaused: true, loading: true, sync: { work: '25', best: '100', height: 6889, pace: 330 }, mining: { hashrate: 0, thisNode: 0 } };
+  assert.equal(syncLeft(loading), 'block 2,337 of 6,889, about 14 min left');
+  const line = statusLine(loading);
+  assert.match(line, /loading the chain: block 2,337 of 6,889, about 14 min left  peers 6/);
+  assert.ok(line.length <= 80, line);
+  const big = statusLine({ ...loading, height: 123456, sync: { ...loading.sync, height: 999999, pace: 5 } });
+  assert.match(big, /about 2,922 h left/);
+  assert.ok(big.length <= 80, big);
+  // While the height is projected from the newest header's time: "of about Y".
+  assert.equal(syncLeft({ height: 1170, sync: { height: 7480, exact: false, pace: 330 } }), 'block 1,170 of about 7,480, about 20 min left');
+  const projected = statusLine({ ...loading, height: 1170, sync: { ...loading.sync, height: 7480, exact: false } });
+  assert.match(projected, /loading the chain: block 1,170 of about 7,480, about 20 min left/);
+  assert.ok(projected.length <= 80, projected);
+  // A node that doesn't mine: "syncing: block X of Y".
+  assert.match(statusLine({ height: 10, peers: 2, synced: false, sync: { work: '1', best: '9', height: 70, pace: 30 } }), /syncing: block 10 of 70, about 2 min left/);
+  // No pace yet: no minutes. Nothing left to fetch: the old words.
+  assert.equal(syncLeft({ height: 10, sync: { height: 70, pace: 0 } }), 'block 10 of 70');
+  assert.equal(syncLeft({ height: 70, sync: { height: 70, pace: 30 } }), null);
+  assert.match(statusLine({ height: 1204, peers: 1, uptime: 75, synced: true, sync: { height: 1204, pace: 1 }, mining: { hashrate: 1500, thisNode: 3, earned: '3000000000' } }), /#1,204  synced/);
 });

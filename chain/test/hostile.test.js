@@ -241,7 +241,7 @@ const holdOpen = port => new Promise(resolve => {
   socket.on('error', () => {});
 });
 
-test('a public node lets two nodes behind one address in, each with one place, and a ninth connection from it is refused', async t => {
+test('a public node lets two nodes behind one address in, each with one place; from this computer (onion visitors, 1.2.2) it takes 32, and the 33rd is refused', async t => {
   const root = makeTemp(joinPath(import.meta.dirname, '.tmp-'));
   const nodes = [];
   t.after(async () => { await Promise.all(nodes.map(node => node.close())); removeAll(root, { recursive: true, force: true }); });
@@ -257,14 +257,15 @@ test('a public node lets two nodes behind one address in, each with one place, a
   await waitFor(() => a.peers.count === 1 && b.peers.count === 1 && seed.peers.count === 2);
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal(seed.peers.connections.size, 2, 'no second connection from either node');
-  // Six more connections from the same address fit (8 places for one address on a public node) ...
+  // From 1.2.2 connections from this computer have their own cap, 32 on a public node (Tor hands every onion visitor over from
+  // 127.0.0.1): thirty more fit, well past the 8 of one other address ...
   const held = [];
-  for (let i = 0; i < 6; i++) held.push(await holdOpen(4391));
+  for (let i = 0; i < 30; i++) held.push(await holdOpen(4391));
   t.after(() => held.forEach(({ socket }) => socket.destroy()));
-  assert.ok(held.every(({ hello }) => hello), 'connections 3 to 8 get a hello');
-  // ... and the ninth is closed before its hello.
-  const ninth = await probe(4391);
-  assert.equal(ninth.hello, false, 'the ninth connection from one address is refused');
+  assert.ok(held.every(({ hello }) => hello), 'connections 3 to 32 get a hello');
+  // ... and the 33rd is closed before its hello.
+  const extra = await probe(4391);
+  assert.equal(extra.hello, false, 'the 33rd connection from this computer is refused');
 });
 
 // --- A made-up header on a far branch -------------------------

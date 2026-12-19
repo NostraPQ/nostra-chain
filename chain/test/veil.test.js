@@ -180,3 +180,26 @@ test('with the proxy down, a node in Veil mode never dials directly, even a node
   assert.equal(b.peers.count, 0);
   assert.equal(b.chain.tip.height, 0);
 });
+
+// --- 1.2.2: Veil mode's default seeds are the network's onion seeds -------------------------------------------------------
+import { spawn } from 'node:child_process';
+import { NETWORKS, TESTNET_ONION_SEEDS } from '../rules.js';
+
+test('(1.2.2) with --proxy and no --peer, nostra dials the onion seeds through the proxy, and only them', async t => {
+  const root = mkdtempSync(join(import.meta.dirname, '.tmp-'));
+  // A testnet "seed" on this computer: the proxy hands every request to it, so the onion name ends at a real node.
+  const seedPort = await freePort();
+  const seed = await startNode({ network: NETWORKS.testnet, folder: join(root, 'seed'), port: seedPort, open: true, log: () => {} });
+  const proxy = await fakeProxy({ target: seedPort });
+  const port = await freePort(), api = await freePort();
+  const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'start.js'), '--network', 'testnet', '--proxy', `socks5h://127.0.0.1:${proxy.port}`,
+    '--port', String(port), '--api', String(api), '--plain', '--folder', join(root, 'veil')], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: root } });
+  let said = '';
+  child.stdout.on('data', chunk => { said += chunk; });
+  t.after(async () => { child.kill('SIGINT'); await once(child, 'exit'); proxy.close(); await seed.close(); rmSync(root, { recursive: true, force: true }); });
+  await until(() => seed.peers.count >= 1, 30);
+  const [onion, onionPort] = TESTNET_ONION_SEEDS[0].split(':');
+  assert.ok(proxy.asked.length >= 1);
+  assert.deepEqual([...new Set(proxy.asked.map(({ kind, host, port: p }) => `${kind} ${host}:${p}`))], [`3 ${onion}:${onionPort}`], 'only the onion seed, asked for by name');
+  assert.match(said, /Veil mode on/);
+});

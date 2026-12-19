@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { concat, fromHex, fromNumber } from '../bytes.js';
 import { HEADER_SIZE } from '../block.js';
 import { startNode } from '../node.js';
-import { encodeMessage, readPeer, TYPES } from '../peers.js';
+import { encodeMessage, networkHeight, readPeer, TYPES } from '../peers.js';
 import { COIN, NETWORKS, REWARD_WAIT } from '../rules.js';
 import { balance, changeKeys, makeBlock, mine, mineMany, network, newChain, pay, payShort, person, until } from './helpers.js';
 
@@ -191,7 +191,7 @@ test('silent connections are closed', async t => {
 
 test('a public node takes a few connections from one visitor, and can be reached by address', async t => {
   const start = starter(t);
-  const node = await start(4304, [], { open: true, maxPerHome: 2 });
+  const node = await start(4304, [], { open: true, maxPerHome: 2, onionPlaces: 2 }); // from this computer the cap is onionPlaces (1.2.2)
   const friend = await start(4305, ['127.0.0.1:4304']);
   await until(() => friend.peers.count === 1 && node.peers.count === 1);
   const sockets = [];
@@ -339,7 +339,7 @@ test('idle connections can not keep a known node out: reserved places, pushing o
   for (const socket of many) socket.destroy();
 
   // Without a reservation: three idle sockets fill every place.
-  const node = await start(4304, [], { maxInbound: 3, maxPerHome: 10, grace: 200, idle: 60_000 });
+  const node = await start(4304, [], { maxInbound: 3, maxPerHome: 10, onionPlaces: 10, grace: 200, idle: 60_000 });
   const idle = [];
   for (let i = 0; i < 3; i++) idle.push((await rogue(4304)).resume());
   await until(() => node.peers.connections.size === 3);
@@ -501,4 +501,48 @@ test('on a public network, a miner waits while its node loads the chain, and a n
   assert.ok(Date.now() - from >= 2500, `it mined ${Date.now() - from} ms after the liar came, before catchUp`);
   assert.equal(m.chain.best[1].miner, ana.address);
   await until(same(m, friend));
+});
+
+// --- 1.2.2: Veil mode dials only onion addresses from its book, and /api/status counts peers by version ---------------
+test('(1.2.2) a node in Veil mode tries only onion addresses from its book, never an IP address through Tor', async t => {
+  const start = starter(t);
+  const veil = await start(4384, [], { proxy: { host: '127.0.0.1', port: 9 }, find: true, findEvery: 60_000, log: () => {} });
+  const dialled = [];
+  veil.peers.dial = to => dialled.push(String(to));
+  for (const key of ['203.0.113.7:4300', '198.51.100.2:4300', `${'a'.repeat(56)}.onion:4300`, 'node.example.org:4300']) veil.peers.know(key);
+  for (let i = 0; i < 20; i++) veil.peers.findMore();
+  assert.deepEqual(dialled, [`${'a'.repeat(56)}.onion:4300`], 'the onion address once, and nothing else');
+  // Without a proxy every address may be tried.
+  const plainNode = await start(4385, [], { find: true, findEvery: 60_000, log: () => {} });
+  const tried = [];
+  plainNode.peers.dial = to => tried.push(String(to));
+  plainNode.peers.know('203.0.113.7:4300');
+  plainNode.peers.findMore();
+  assert.deepEqual(tried, ['203.0.113.7:4300']);
+});
+
+test('(1.2.2) /api/status counts the connected nodes by the version they announced, and shows no address', async t => {
+  const start = starter(t);
+  const a = await start(4386, [], { api: 4387 });
+  const b = await start(4388, [4386]);
+  await until(() => a.peers.count === 1 && b.peers.count === 1);
+  await until(() => [...a.peers.connections].some(peer => peer.about));
+  const status = await (await fetch('http://127.0.0.1:4387/api/status')).json();
+  const version = JSON.parse((await import('node:fs')).readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  assert.deepEqual(status.peerVersions, { [version]: 1 });
+  assert.ok(!JSON.stringify(status.peerVersions).includes('127.0.0.1'));
+  assert.ok(status.sync.height >= a.chain.tip.height, 'the network height is never below our own');
+});
+
+test('(1.2.2) the network height comes from the newest header and the clock, not from how many headers have come so far', () => {
+  const now = 1_800_000_000;
+  // A network at 7,500 blocks, 60 s apart. Headers come 500 at a time: whatever the newest one so far, the answer is 7,500.
+  for (let have = 500; have <= 7000; have += 500) {
+    assert.deepEqual(networkHeight({ height: have, time: now - (7500 - have) * 60 }, now, 60), { height: 7500, exact: false }, `after ${have} headers`);
+  }
+  // Up to date (the newest header under 10 block times old): exact.
+  assert.deepEqual(networkHeight({ height: 7499, time: now - 30 }, now, 60), { height: 7499, exact: true });
+  assert.deepEqual(networkHeight({ height: 7495, time: now - 599 }, now, 60), { height: 7504, exact: true });
+  // A clock behind the header: never below the header itself.
+  assert.deepEqual(networkHeight({ height: 100, time: now + 500 }, now, 60), { height: 100, exact: true });
 });
