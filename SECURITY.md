@@ -41,7 +41,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0 and 1.2.1. Where the testnet code (0.3.4) differs, it says so.
+This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1 and 1.2.2. Where the testnet code (0.3.4) differs, it says so.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
 in `docs/protocol.md` to make a review easy.
@@ -71,7 +71,8 @@ Protected:
   the clock, and the next counter against a payment the account signed. `nostra tx` shows what the signed payment says.
 - Veil mode (`--proxy socks5h://...`, from 1.1.0) reaches other nodes only through a SOCKS5 proxy such as Tor, so they don't
   see this computer's address. The proxy looks the names up, the node never dials another node directly, and it refuses
-  `--public` with it. It doesn't hide the reward address or the blocks it mines, and a wallet that uses a node on another
+  `--public` with it. From 1.2.2, with no `--peer`, it uses the seeds' onion addresses and tries only onion addresses.
+  It doesn't hide the reward address or the blocks it mines, and a wallet that uses a node on another
   computer connects to that node directly.
 - From 1.1.0, the bridge rule (from 1.2.0: from block 7,369) pays out of the reserve only batches signed by 6 of its 8 signers,
   each with both ML-DSA-65 and SLH-DSA, in lock order and never twice, at most 50,000,000 N released in any 1,440 blocks, and

@@ -13,7 +13,7 @@ nostra mine                                      # mine N to it
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-Version 1.2.1. Node.js 22 or later, nothing else.
+Version 1.2.2. Node.js 22 or later, nothing else.
 
 **Real coins.** On the mainnet, N are real coins, and a payment can't be undone. Write down your 24 words and keep
 them offline: nobody can bring a wallet back without them, and nobody from Nostra will ever ask for them. The code
@@ -203,6 +203,10 @@ It is off unless you add it, and it does not go with `--public`. The proxy looks
 a DNS server for them, and the node never dials another node directly. A node on your own computer is never sent through
 the proxy. If the proxy is not running, the node says so once and keeps trying.
 
+From 1.2.2, with `--proxy` and no `--peer`, the node finds the network through our seeds' onion addresses (Tor onion
+services), and it only tries onion addresses: many servers, ours too, take no connections from Tor's exits. Through Tor
+a new node needs about 25 minutes to load the chain; the screen says how far it is and about how long is left.
+
 ```sh
 nostra mine <your address> --proxy socks5h://127.0.0.1:9050
 ```
@@ -244,7 +248,7 @@ From the repository folder:
 npm test
 ```
 
-373 tests, and all 373 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
+378 tests, and all 378 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
 [Actions page](https://github.com/NostraPQ/nostra-chain/actions). They cover the payment formats and both signatures,
 NIST's ACVP known answers for ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay
 across networks, double spends, reorganisations and the private-miner attack, difficulty on both networks' numbers,
@@ -261,7 +265,7 @@ to 4400 on `127.0.0.1`, so stop a local node first.
   paths changed. See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - `docs/protocol.md`: the consensus rules.
-- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
+- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
 - `release/build.py`: builds this version's archives again from this repository.
 
 ## Licence
