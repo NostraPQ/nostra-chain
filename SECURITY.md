@@ -41,7 +41,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1 and 1.2.2. Where the testnet code (0.3.4) differs, it says so.
+This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2 and 1.2.3. Where the testnet code (0.3.4) differs, it says so.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
 in `docs/protocol.md` to make a review easy.
@@ -66,9 +66,12 @@ Protected:
 - Limits on peers, message sizes, payments from peers and API requests, and bans for nodes that break the rules.
 - From 1.1.0, a web page can't make a node on the same computer take a payment, a key change or mined work: a POST that a
   browser sends must say it is JSON, which a page can only do after the node said yes to it. Behind a web server,
-  `--trust-proxy` makes the API's limits count each visitor; without it, `X-Forwarded-For` is ignored.
+  `--trust-proxy` makes the API's limits count each visitor; without it, `X-Forwarded-For` is ignored. From 1.2.3, without
+  `--trust-proxy` the API answers only Host names of this computer and the `--site`'s, so a page can't read it by DNS rebinding.
 - From 1.1.0, the terminal wallet checks what a node on another computer tells it before it signs: the block height against
   the clock, and the next counter against a payment the account signed. `nostra tx` shows what the signed payment says.
+  From 1.2.3, after a key change that payment must be signed with this wallet's own keys of some generation (the node's
+  word about the account's keys no longer counts), and it no longer forgets a payment it sent because of such a proof.
 - Veil mode (`--proxy socks5h://...`, from 1.1.0) reaches other nodes only through a SOCKS5 proxy such as Tor, so they don't
   see this computer's address. The proxy looks the names up, the node never dials another node directly, and it refuses
   `--public` with it. From 1.2.2, with no `--peer`, it uses the seeds' onion addresses and tries only onion addresses.
