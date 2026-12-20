@@ -414,7 +414,10 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   2,000 of them. Blocks of a branch that hasn't won wait in memory up to 64 MB, oldest dropped first.
 - **Bans and places:** a node that breaks a rule is disconnected and banned for a day (nodes on the same computer only
   disconnected). At most 64 incoming connections (`--places` changes it), 8 from one address on a public node (so several nodes
-  behind one shared address still get in; from 1.2.2, 32 from this computer itself, where Tor hands over every onion visitor). One connection to each other node is enough: when a node dials one it
+  behind one shared address still get in; from 1.2.2, 32 from this computer itself, where Tor hands over every onion visitor). From 1.2.3 a
+  public node takes at most 20 new connections a minute from one address (120 from this computer), and sends a new node at most
+  256 KB of waiting payments at once, the rest after 20 s. Over protected links, two connections are the same node only if both
+  proved the same node key; a plain connection that only names another node never closes one that is already there. One connection to each other node is enough: when a node dials one it
   found by itself and is already connected to it, it closes the extra one. Two nodes that were each told to dial the other
   (the seeds) keep both. When each node dialled the other, from 1.1.0 both work out the same answer from the
   `0x40` bits: the connection tried from a book closes if the other node was told to dial, and if both tried their books at
