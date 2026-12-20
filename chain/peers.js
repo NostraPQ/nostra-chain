@@ -73,6 +73,11 @@ const MAX_SHARED = 32; // node addresses in one message
 const MAX_ADDRESS = 45; // characters of one address
 const MAX_KNOWN = 1000; // node addresses a node remembers
 const MAX_TAKEN = 256; // ... and how many it takes from one node in an hour
+// Season 1 report B1 (1.2.3): a node that connects again and again got the whole waiting list each time. Now a public node
+// takes at most NEW_PER_MINUTE new connections a minute from one home (the onion service's visitors, which all come from this
+// computer, share ONION_NEW_PER_MINUTE), a fresh node first gets at most WELCOME_BYTES of waiting payments and the rest once it
+// has stayed WELCOME_REST_MS, and the miner hears of new nodes at most once every PEERS_CHANGED_MS.
+const NEW_PER_MINUTE = 20, ONION_NEW_PER_MINUTE = 120, WELCOME_BYTES = 256 * 1024, WELCOME_REST_MS = 20_000, PEERS_CHANGED_MS = 1000;
 const OUTBOUND = 8; // nodes a node tries to have dialled itself, when it looks for nodes
 const FRESH = 24 * 60 * 60_000; // an address is passed on if this node reached a node there within this long
 const KEPT = 14 * 24 * 60 * 60_000; // ... and kept over a restart for this long
@@ -209,8 +214,8 @@ const plain = address => (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address) ? address
 // `find`: look for more nodes than the ones given in `peers`, and tell nodes that ask where nodes are. Then the node
 // keeps up to `outbound` nodes it dialled itself, and remembers where it found nodes in `file` for its next start.
 export class Peers {
-  constructor({ chain, queue, submit, port, peers = [], log = () => {}, planned = MAX_PLANNED, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, proxy = null, maxPerHome = open ? 8 : maxInbound, onionPlaces = open ? 32 : maxInbound, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false, links = LINKS, key, find = false, outbound = OUTBOUND, findEvery = 5000, askEvery = 10 * 60_000, shareEvery = 60_000, retryKnown = 10 * 60_000, selfWait = 10 * 60_000, file }) {
-    Object.assign(this, { chain, queue, submit, port, log, planned, retry, keepalive, patience, batch, maxInbound, open, proxy, maxPerHome, onionPlaces, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal, links, find, outbound, findEvery, askEvery, shareEvery, retryKnown, selfWait, file });
+  constructor({ chain, queue, submit, port, peers = [], log = () => {}, planned = MAX_PLANNED, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, proxy = null, maxPerHome = open ? 8 : maxInbound, onionPlaces = open ? 32 : maxInbound, newPerMinute = open ? NEW_PER_MINUTE : Infinity, onionNewPerMinute = open ? ONION_NEW_PER_MINUTE : Infinity, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false, links = LINKS, key, find = false, outbound = OUTBOUND, findEvery = 5000, askEvery = 10 * 60_000, shareEvery = 60_000, retryKnown = 10 * 60_000, selfWait = 10 * 60_000, file }) {
+    Object.assign(this, { chain, queue, submit, port, log, planned, retry, keepalive, patience, batch, maxInbound, open, proxy, maxPerHome, onionPlaces, newPerMinute, onionNewPerMinute, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal, links, find, outbound, findEvery, askEvery, shareEvery, retryKnown, selfWait, file });
     if (!MODES.includes(links)) throw new Error(`Protected links can be ${MODES.join(', ')}.`);
     if (links === 'off' && [...peers].some(to => readPeer(String(to)).key)) throw new Error('A node key after --peer needs protected links, and they are turned off.');
     if (proxy && open) throw new Error('A node that connects through a proxy cannot accept other nodes: --public and --proxy do not go together.');
@@ -219,6 +224,9 @@ export class Peers {
     // it counts as caught up only once it has caught up with the nodes it finds.
     this.chain.alone = true;
     this.aloneSince = Date.now();
+    this.arrivals = new Map(); // home -> when its new connections of the last minute came (1.2.3)
+    this.peersTold = 0; // when onPeers was last called, and the call waiting to be made (1.2.3)
+    this.peersLater = null;
     this.rejoined = null;
     this.reserve = new Set(reserve.map(address => home(plain(address))));
     // home -> when the ban ends. Nodes on this computer aren't banned unless asked, so tests and local setups recover.
@@ -292,6 +300,7 @@ export class Peers {
       // every onion visitor over from 127.0.0.1), share their own cap, `onionPlaces`, not the 8 of one address.
       const cap = LOOPBACK.test(plain(socket.remoteAddress ?? '')) ? this.onionPlaces : this.maxPerHome;
       if (!reserved && inbound.filter(peer => peer.from === from).length >= cap) return socket.destroy();
+      if (!reserved && !this.arrive(from, LOOPBACK.test(plain(socket.remoteAddress ?? '')) ? this.onionNewPerMinute : this.newPerMinute)) return socket.destroy();
       if (inbound.length >= this.maxInbound) {
         const victim = this.leastUseful(inbound, reserved);
         if (victim) {
@@ -311,6 +320,26 @@ export class Peers {
     ];
     if (this.checkEvery) this.timers.push(setInterval(() => this.spotCheck(), Math.min(1000, this.checkEvery / 10)));
     if (this.find) this.timers.push(setInterval(() => this.findMore(), this.findEvery), setInterval(() => this.askAround(), this.askEvery), setInterval(() => this.save(), 10 * 60_000));
+  }
+
+  // True if `from` may open one more connection now: at most `perMinute` in any minute (1.2.3).
+  arrive(from, perMinute) {
+    if (perMinute === Infinity) return true;
+    const now = Date.now(), recent = (this.arrivals.get(from) ?? []).filter(at => now - at < 60_000);
+    if (recent.length >= perMinute) { this.arrivals.set(from, recent); return false; }
+    recent.push(now);
+    this.arrivals.set(from, recent);
+    if (this.arrivals.size > 4096) for (const [home, times] of this.arrivals) if (!times.some(at => now - at < 60_000)) this.arrivals.delete(home);
+    return true;
+  }
+
+  // The miner hears that the nodes changed at most once every PEERS_CHANGED_MS, so connecting again and again can't keep it
+  // starting its job over (1.2.3). The last change is always told.
+  peersChanged() {
+    if (this.peersLater || this.closed) return;
+    const wait = this.peersTold + PEERS_CHANGED_MS - Date.now();
+    if (wait <= 0) { this.peersTold = Date.now(); return this.onPeers(); }
+    this.peersLater = setTimeout(() => { this.peersLater = null; if (this.closed) return; this.peersTold = Date.now(); this.onPeers(); }, wait);
   }
 
   // `once`: an address from the book. It is tried one time, and not dialled again when the connection ends.
@@ -365,7 +394,8 @@ export class Peers {
     socket.on('close', () => {
       peer.gone = true; // headers of this node still being checked are not checked any further
       this.connections.delete(peer);
-      if (peer.ready) this.onPeers();
+      clearTimeout(peer.welcomeRest);
+      if (peer.ready) this.peersChanged();
     });
     // A connection dialled once, to try an address from the book, says so (`ONCE`), so two nodes that dial each other at
     // the same moment can agree which connection stays (`spareOf`).
@@ -601,9 +631,23 @@ export class Peers {
     peer.level = marked ? body[67] & LEVEL_BITS : 0; // 0: a version that only knows types 1 to 7
     peer.tail = tail;
     peer.saidOnce = marked && peer.level >= MARKS_ONCE && Boolean(body[67] & ONCE); // the other node dialled this once
-    // The same node on another connection (its greeting's last 8 bytes are the same on every connection to it). One
-    // connection to it is enough, so one may close (`spareOf`).
-    for (const twin of [...this.connections].filter(other => other !== peer && other.tail?.equals(peer.tail))) {
+    // Over a protected link, twins are looked for once the link has proved the node key (takeIdentity): a greeting's tail can
+    // be copied, a node key can't (Season 1 report B2, 1.2.3).
+    if (this.links !== 'off' && peer.level >= LINK_LEVEL && !(body[67] & NO_LINKS)) return this.startLink(peer, body);
+    if (this.closeTwins(peer)) return undefined;
+    if (peer.pin) throw turnAway(peer, "It can't set up a protected link, and this node was given its node key to check.");
+    if (this.links === 'require') throw turnAway(peer, "It can't set up a protected link, and this node only takes those.");
+    return this.welcome(peer);
+  }
+
+  // The same node on another connection (its greeting's last 8 bytes are the same on every connection to it). One connection
+  // to it is enough, so one may close (`spareOf`). True if `peer` itself closed.
+  // 1.2.3 (report B2): anyone can copy another node's tail into a greeting. So a connection over a protected link is the twin
+  // only of one that proved the same node key, and a plain one only of another plain one; and a plain connection this node
+  // didn't dial never closes one that is already here: then both stay.
+  closeTwins(peer) {
+    const proven = peer.node !== undefined, plainly = c => !c.link && !c.linking;
+    for (const twin of [...this.connections].filter(other => other !== peer && other.tail?.equals(peer.tail) && (proven ? other.node === peer.node : plainly(other)))) {
       const spare = this.spareOf(peer, twin);
       if (spare === peer) {
         if (peer.once) {
@@ -612,17 +656,15 @@ export class Peers {
         }
         peer.spare = true;
         peer.socket.destroy();
-        return undefined;
+        return true;
       }
+      if (spare && !proven && peer.dialled === undefined) continue; // only its word that it is that node
       if (spare) {
         spare.spare = true;
         spare.socket.destroy();
       }
     }
-    if (this.links !== 'off' && peer.level >= LINK_LEVEL && !(body[67] & NO_LINKS)) return this.startLink(peer, body);
-    if (peer.pin) throw turnAway(peer, "It can't set up a protected link, and this node was given its node key to check.");
-    if (this.links === 'require') throw turnAway(peer, "It can't set up a protected link, and this node only takes those.");
-    return this.welcome(peer);
+    return false;
   }
 
   // Of two connections to the same node, the one to close, or null to keep both.
@@ -651,9 +693,24 @@ export class Peers {
   // The other node is who this node will talk to from here on: plainly, or over a protected link that is up.
   welcome(peer) {
     peer.ready = true;
-    this.onPeers();
+    this.peersChanged();
     if (peer.level >= 1) this.send(peer, TYPES.about, this.about);
-    for (const payment of this.queue.pick()) if (takes(peer, payment.bytes)) this.send(peer, TYPES.payment, payment.bytes);
+    // The waiting payments: the best first, up to WELCOME_BYTES; the rest once the node has stayed a while (1.2.3).
+    const sent = new Set();
+    let bytes = 0;
+    for (const payment of this.queue.pick()) {
+      if (!takes(peer, payment.bytes)) continue;
+      if (bytes + payment.bytes.length > WELCOME_BYTES) {
+        peer.welcomeRest = setTimeout(() => {
+          if (this.closed || peer.gone || !this.connections.has(peer)) return;
+          for (const later of this.queue.pick()) if (!sent.has(later.id) && takes(peer, later.bytes)) this.send(peer, TYPES.payment, later.bytes);
+        }, WELCOME_REST_MS);
+        break;
+      }
+      bytes += payment.bytes.length;
+      sent.add(payment.id);
+      this.send(peer, TYPES.payment, payment.bytes);
+    }
     if (peer.dialled !== undefined) this.reach(peer);
     if (this.find && peer.level >= FIND_LEVEL) {
       // A node others can connect to says so to the nodes it dials: "I listen on this port".
@@ -850,6 +907,7 @@ export class Peers {
     if (peer.pin && peer.pin !== id) throw turnAway(peer, "It proved another node key than the one this node was given for it. This node doesn't talk to it.");
     peer.node = id;
     if (peer.dialled === undefined) this.send(peer, TYPES.identity, proveIdentity(this.key, peer.link));
+    if (this.closeTwins(peer)) return;
     this.welcome(peer);
   }
 
@@ -1031,6 +1089,8 @@ export class Peers {
     this.closed = true;
     this.timers?.forEach(clearInterval);
     this.redials.forEach(clearTimeout);
+    clearTimeout(this.peersLater);
+    for (const peer of this.connections) clearTimeout(peer.welcomeRest);
     for (const { socket } of this.connections) socket.destroy();
     if (this.server?.listening) await new Promise(resolve => this.server.close(resolve));
   }

@@ -11,7 +11,7 @@ import { ml_dsa65 } from '../vendor/post-quantum/ml-dsa.js';
 import { slh_dsa_sha2_128s } from '../vendor/post-quantum/slh-dsa.js';
 import { importBackup } from './backup.js';
 import { keysAddress } from './payment.js';
-import { addressFor, keysFor } from './phrase.js';
+import { addressFor, keysFor, wipeKeys } from './phrase.js';
 import { isVault, openVault } from './vault.js';
 
 const RUN = process.env.NOSTRA_LAUNCHER ? 'nostra wallet' : 'node wallet.js';
@@ -102,6 +102,21 @@ export async function openWallet(file, generation = 0, password) {
   const { keys: first } = checkOwn(wallet, { kind: 'keys', keys: await importBackup(JSON.stringify(backupFor(wallet, 0)), word) });
   markChecked(file);
   return generation === 0 ? first : importBackup(JSON.stringify(backup), word);
+}
+
+// The public keys of this wallet's key generations 1 to `upTo` (1.2.3): from its 24 words, or from the backups its key changes
+// saved. A node on another computer can't show keys of its own as this account's: only these prove a counter after a key change.
+export async function ownPublicKeys(file, upTo, password) {
+  const wallet = readWallet(file), out = [];
+  const keep = keys => { out.push({ lattice: Uint8Array.from(keys.lattice.publicKey), hash: Uint8Array.from(keys.hash.publicKey) }); wipeKeys(keys); };
+  if (isVault(wallet)) {
+    const secret = checkOwn(wallet, await openVault(wallet, password));
+    if (secret.kind !== 'phrase') return out;
+    try { for (let generation = 1; generation <= Math.min(upTo, 64); generation++) keep(keysFor(secret.entropy, generation)); } finally { secret.entropy.fill(0); }
+    return out;
+  }
+  for (let generation = 1; generation <= Math.min(upTo, (wallet.later ?? []).length); generation++) keep(await importBackup(JSON.stringify(backupFor(wallet, generation)), password));
+  return out;
 }
 
 // Writes the whole file again, so a crash leaves either the old file or the new one.

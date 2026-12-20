@@ -225,7 +225,9 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       return { ...blockView(entry), ...stats.header(entry), work: String(entry.work), payments: entry.payments.map(paymentView) }; // `work`: all the chain's work up to this block (checkpoint.js)
     },
     'GET stats': () => ({ height: chain.tip.height, time: chain.tip.time, waiting: queue.size, ...stats.summary() }),
-    'GET charts': (span = 'day') => {
+    // The span after the path (/api/charts/week) or, from 1.2.3, as ?span=week (Season 1 report, 19 Dec: it was ignored).
+    'GET charts': (key, query) => {
+      const span = key ?? query.get('span') ?? 'day';
       if (!['day', 'week', 'all'].includes(span)) throw new Problem(404, 'Choose day, week or all.');
       return stats.charts(span);
     },
@@ -361,6 +363,10 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
     let code = 200;
     let answer;
     try {
+      // Season 1 report B3 (1.2.3): a website whose name is made to point at 127.0.0.1 (DNS rebinding) is the same origin as
+      // this API to the browser, and could read it. Such a request still names that website in its Host, so only this
+      // computer's names (and the --site's) are answered. Behind a web server (--trust-proxy) the API is public anyway.
+      if (!trustProxy && !hostAllowed(request.headers.host, site)) throw new Problem(421, "This node's API answers only to localhost, 127.0.0.1 or [::1]. Behind a web server, start the node with --trust-proxy.");
       const { pathname, searchParams } = new URL(request.url, `http://${HOST}`);
       const [, api, name, key, ...rest] = pathname.split('/');
       const route = Object.hasOwn(routes, `${request.method} ${name}`) && routes[`${request.method} ${name}`];
@@ -385,6 +391,14 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
     server.close(resolve);
     server.closeAllConnections();
   });
+}
+
+// A Host header that names this computer, or the website given with --site. None at all (old programs) is this computer.
+export function hostAllowed(host, site) {
+  if (host === undefined) return true;
+  const name = String(host).toLowerCase().replace(/:\d{1,5}$/, '');
+  if (name === 'localhost' || name.endsWith('.localhost') || name === '127.0.0.1' || name === '[::1]') return true;
+  try { return Boolean(site) && new URL(site).hostname.toLowerCase() === name; } catch { return false; }
 }
 
 async function readBody(request) {

@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-Version 1.2.2 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
+Version 1.2.3 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
 
 ## Mine
 
@@ -245,7 +245,7 @@ node start.js --network testnet --faucet faucet.json --mine $(node wallet.js add
 
 The mining can also happen on another computer, as long as the rewards go to the faucet's address. Each request gives 2 N. An address can ask once a day, and a visitor three times. IP addresses are never saved: they're scrambled with a random key, kept in memory for about a day, and forgotten when the node stops. The limit for each address survives a restart: the node reads from the chain which addresses had a gift in the last day.
 
-Behind a web server, such as Caddy, start the node with `--trust-proxy`: the faucet and the API's limits then count each visitor by the address the web server writes in `X-Forwarded-For`. Without `--trust-proxy` that header is ignored, every request counts as this computer's, and everyone shares the same three requests a day.
+Behind a web server, such as Caddy, start the node with `--trust-proxy`: the faucet and the API's limits then count each visitor by the address the web server writes in `X-Forwarded-For`. Without `--trust-proxy` that header is ignored, every request counts as this computer's, and everyone shares the same three requests a day. From 1.2.3, without `--trust-proxy` the API answers only requests whose Host is `localhost`, `127.0.0.1`, `[::1]` or the `--site`'s name (others get 421), so a website can't read it by pointing its own name at `127.0.0.1`. Caddy passes the visitor's Host on: behind Caddy, `--trust-proxy` is needed.
 
 ## Options
 
@@ -300,7 +300,7 @@ Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100
 | `GET /api/accounts?page=1&limit=20` | `{ total, accounts: [{ address, balance, payments, mined }] }`, biggest balance first |
 | `GET /api/accounts/:address` | `{ address, balance, spendable, nonce, nextNonce, keysStored, generation, keyChangeWaiting, refusedTries, lastSent, payments, count, sent, mined, balances }`. `lastSent` (from 1.1.0) is the newest payment or key change this address sent that is in a block, in the same form as `payments`, also when it is older than the 50 there, or `null`. `sent` is every amount this address has paid out in blocks, added up, fees not counted. `payments` holds the newest 50, waiting ones first. `refusedTries` is the number of payments from this address that this node refused because they didn't have two valid signatures (see "Refused tries"). Once `keysStored` is true, sign the short form |
 | `GET /api/stats` | Mining power, block time, miners and totals for the explorer |
-| `GET /api/charts/day` | Points for the explorer's charts. Also `week` and `all` |
+| `GET /api/charts/day` | Points for the explorer's charts. Also `week` and `all`, and from 1.2.3 `?span=week` |
 | `GET /api/search?q=` | Blocks, payments and addresses that match |
 | `POST /api/payments` | Send `{ "payment": "<hex>" }`. Answers `{ id }` |
 | `POST /api/keys` | Send `{ "change": "<hex>" }`, a signed key change. Answers `{ id, generation }` |
@@ -392,7 +392,7 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `stats.js` | Numbers for the explorer: charts, search, account and miner lists |
 | `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, the encrypted key backup that wallet files from before 0.3.1 use, and the QR code, the same as the wallet app's |
 
-Run the tests with `npm test` in the top folder: 378 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
+Run the tests with `npm test` in the top folder: 385 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
 
 ## Versions
 

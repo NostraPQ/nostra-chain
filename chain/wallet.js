@@ -16,7 +16,7 @@ import { qrMatrix } from './qr.js';
 import { COIN, DEFAULT_NETWORK, expiryFrom, highestBelievable, minFee, NETWORKS } from './rules.js';
 import { amber, bold, colours, dim, green, light, lilac, pad, panel, red, table } from './style.js';
 import { isVault, lockVault, openVault, passwordProblem } from './vault.js';
-import { askHidden, askPassword, checkOwn, isChecked, keyListProblem, markChecked, openWallet, readWallet, saveWallet } from './wallet-file.js';
+import { askHidden, askPassword, checkOwn, isChecked, keyListProblem, markChecked, openWallet, ownPublicKeys, readWallet, saveWallet } from './wallet-file.js';
 import { MAIN, nameProblem, walletStore } from './wallet-store.js';
 
 const LAUNCHED = Boolean(process.env.NOSTRA_LAUNCHER); // started as `nostra wallet …`
@@ -258,23 +258,40 @@ async function prepare() {
   const problem = heightProblem(network, status.height);
   if (problem) throw new Error(problem);
   const account = await api(`accounts/${wallet.address}`);
-  const wrong = await counterProblem(network, wallet.address, account);
-  if (wrong) throw new Error(wrong);
-  // Signed payments are valid for about a day of blocks, so one that never got in can't be used much later.
-  return { name, file, wallet, network, status, account, expires: expiryFrom(network, status.height) };
+  const counter = await counterProblem(network, wallet.address, account);
+  if (counter?.problem) throw new Error(counter.problem);
+  // Signed payments are valid for about a day of blocks, so one that never got in can't be used much later. `prove`: keys
+  // of a key change, which prove the counter only once proveCounter() has found them among this wallet's own (1.2.3).
+  return { name, file, wallet, network, status, account, expires: expiryFrom(network, status.height), prove: counter?.prove ?? null };
+}
+
+// After the password (1.2.3): a proof signed with keys from after a key change counts only if they are this wallet's own keys
+// of some generation. Before, the node's word that the account changed keys was enough, so a node could show a payment it
+// signed itself as this account's, raise the counter, and a payment signed at it could go in later as a second one.
+async function proveCounter(prepared, password) {
+  const { prove, file, account } = prepared;
+  if (!prove) return;
+  const own = await ownPublicKeys(file, Number(account.generation ?? 0), password);
+  const same = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+  if (own.some(keys => same(keys.lattice, prove.keys.lattice) && same(keys.hash, prove.keys.hash))) return;
+  throw new Error(`This node says this account’s next counter is ${account.nextNonce}, but the payment with counter ${prove.nonce} it shows as proof isn’t signed with this wallet’s keys. A wrong counter can let a payment go in twice, so nothing was signed. Use your own node (--api <port>), or another one.`);
 }
 
 // A node on another computer must show the counter it gives: the payment just before it, signed by this account (its
 // signatures are checked here, so a node can't make one up). A counter one too high would make the payment wait for a
 // gap, and the next payment that fills the gap would let both go in. A node on this computer is your own.
+// Answers { problem } (nothing may be signed), { prove } (keys from after a key change, checked against this wallet's own
+// keys once the password is given: proveCounter), or null.
 async function counterProblem(network, address, account) {
   const next = BigInt(account.nextNonce ?? -1);
-  if (next < 0n) return 'The node didn’t say this account’s next counter. Nothing was signed.';
+  if (next < 0n) return { problem: 'The node didn’t say this account’s next counter. Nothing was signed.' };
   if (next === 0n || (await findApi()).startsWith('http://')) return null;
   const before = (account.payments ?? []).find(q => q.from === address && String(q.nonce) === String(next - 1n));
-  const shown = before && await checkSigned(before.id, network)
-    .then(c => c.lattice && c.hash && (c.keys !== 'changed' || account.generation > 0) && c.payment.from === address && c.payment.nonce === next - 1n, () => false);
-  return shown ? null : `This node says this account’s next counter is ${next}, but doesn’t show the payment with counter ${next - 1n} that proves it. A wrong counter can let a payment go in twice, so nothing was signed. Use your own node (--api <port>), or another one.`;
+  const c = before && await checkSigned(before.id, network).catch(() => null);
+  if (!(c && c.lattice && c.hash && c.payment.from === address && c.payment.nonce === next - 1n)) {
+    return { problem: `This node says this account’s next counter is ${next}, but doesn’t show the payment with counter ${next - 1n} that proves it. A wrong counter can let a payment go in twice, so nothing was signed. Use your own node (--api <port>), or another one.` };
+  }
+  return c.keys === 'changed' ? { prove: { keys: c.used, nonce: next - 1n } } : null;
 }
 
 // --- Payments this wallet signed ------------------------------------------------------------------------------------
@@ -297,12 +314,13 @@ async function earlier(file, network, address, account) {
   for (const p of all) {
     if (p.network !== network.name || p.from !== address) { keep.push(p); continue; }
     const seen = await api(`payments/${p.id}`).then(answer => answer, error => (error.status === 404 ? null : 'unknown'));
-    if (seen?.height) continue; // in a block
+    // In a block, by the node's word, and its account's counter is past this one (1.2.3: both, not the height alone).
+    if (seen?.height && BigInt(account.nonce ?? -1) > BigInt(p.nonce)) continue;
     if (seen && seen !== 'unknown') { keep.push(p); waiting.push(p); continue; }
     const used = (account.payments ?? []).find(q => q.height && q.from === address && String(q.nonce) === String(p.nonce) && q.id !== p.id);
     const proven = used && await checkSigned(used.id, network)
-      .then(c => c.lattice && c.hash && c.payment.from === address && c.payment.nonce === BigInt(p.nonce), () => false);
-    if (proven) continue; // another payment of this account took its counter, so it can never go in
+      .then(c => c.lattice && c.hash && c.keys !== 'changed' && c.payment.from === address && c.payment.nonce === BigInt(p.nonce), () => false);
+    if (proven) continue; // another payment of this account took its counter, so it can never go in (keys the node gave after a key change don't prove it: 1.2.3)
     keep.push(p); lost.push(p);
   }
   if (keep.length !== all.length) writeJournal(file, keep);
@@ -476,7 +494,7 @@ async function checkSigned(id, network) {
   if (!keys) return { payment, lattice: null, hash: null, keys: 'missing' };
   // Keys that make the address itself need nobody's word. After a key change, which keys count is the chain's record.
   const first = addressOf(keys.lattice, keys.hash) === payment.from;
-  return { payment, lattice: checkLattice(payment, network, keys), hash: checkHash(payment, network, keys), keys: own ? 'carried' : first ? 'first' : 'changed' };
+  return { payment, lattice: checkLattice(payment, network, keys), hash: checkHash(payment, network, keys), keys: own ? 'carried' : first ? 'first' : 'changed', used: keys };
 }
 
 // --- The commands ---------------------------------------------------------------------------------------------------
@@ -590,7 +608,8 @@ const commands = {
     if (!input) throw new Error(`Write who to pay and how much: ${RUN} send <address> <amount>`);
     const { address: to, amount: linked } = readRecipient(input);
     const amount = toUnits(amountWord ?? linked ?? '');
-    const { name, file, wallet, network, account, expires } = await prepare();
+    const prepared = await prepare();
+    const { name, file, wallet, network, account, expires } = prepared;
     if (to === wallet.address) throw new Error("That's this wallet's own address.");
     // Earlier payments the node doesn't have may still go in. One with this same counter can't go in together with
     // the new one; one with another counter can, so the person decides, knowing that.
@@ -628,7 +647,9 @@ const commands = {
     }
     const keyProblem = keyListProblem(wallet, network, account.generation);
     if (keyProblem) throw new Error(keyProblem);
-    const keys = await openWallet(file, account.generation, await passwordFor(name));
+    const password = await passwordFor(name);
+    await proveCounter(prepared, password);
+    const keys = await openWallet(file, account.generation, password);
     // Once the chain keeps this account's keys, the payment leaves them out and is about 2 KB smaller.
     const from = account.keysStored ? wallet.address : undefined;
     const payment = decodePayment(signPayment(keys, { to, amount, fee, nonce: BigInt(account.nextNonce), from, expires }, network), network);
@@ -796,7 +817,8 @@ const commands = {
 
   // New keys for the same address. Both current keys sign the change, and the old keys stop working once it's in a block.
   async 'change-keys'() {
-    const { name, file, wallet, network, account, expires } = await prepare();
+    const prepared = await prepare();
+    const { name, file, wallet, network, account, expires } = prepared;
     const fee = chooseFee(FORMS[account.keysStored ? 3 : 4].size, network);
     if (account.keyChangeWaiting) throw new Error('A key change is already waiting. Wait for the next block.');
     const { generation } = account;
@@ -813,6 +835,7 @@ const commands = {
       if (!await confirm(`\n  Change the keys? The old keys stop working once it’s in a block. ${dim('[y/N]')} `)) return console.log('  Not changed.');
     }
     const password = await passwordFor(name);
+    await proveCounter(prepared, password);
     let keys, next;
     if (isVault(wallet)) {
       const secret = checkOwn(wallet, await openVault(wallet, password));
