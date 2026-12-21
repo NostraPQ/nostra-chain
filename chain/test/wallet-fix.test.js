@@ -1,5 +1,6 @@
 // What the terminal wallet checks on a node it doesn't run (from 1.1.0). Everything runs on this computer: an in-memory chain
 // on the "instant" test network and fake nodes, honest or lying. Ports are picked by the system.
+import './home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';

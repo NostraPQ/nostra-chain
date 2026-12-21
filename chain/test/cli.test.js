@@ -1,9 +1,11 @@
+import './home.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { help, guide, kindOf, addressFrom, banner, noMiningHint, optionProblem, statusLine, syncLeft } from '../cli.js';
+import { help, guide, kindOf, addressFrom, banner, noMiningHint, statusLine, syncLeft } from '../cli.js';
+import { NODE_OPTIONS, readOptions } from '../options.js';
 import { DEFAULT_NETWORK, mainnetLike, NETWORKS } from '../rules.js';
 const HELP = help(NETWORKS[DEFAULT_NETWORK], DEFAULT_NETWORK);
 // A stand-in for mainnet's entry, with another start time.
@@ -33,7 +35,7 @@ test('an unknown option gets a clear message and exit 1', () => {
   assert.match(r.stderr, /doesn't know the option --bogus/);
 });
 test('a missing value names the option', () => {
-  assert.match(optionProblem(new Error("Option '--threads <value>' argument missing")), /--threads needs a value/);
+  assert.throws(() => readOptions(NODE_OPTIONS, ['--threads'], 'nostra mine'), /--threads needs a value/);
 });
 test('banner and status line carry the facts', () => {
   const text = banner({ network: { name: 'Nostra testnet' }, version: '0.3.2', address: '0xabc', threads: 2, port: 1, api: 2, folder: '/x', public: false });
@@ -83,7 +85,8 @@ test('the words follow the network: testnet, rehearsal and mainnet each say what
   assert.match(main, /default 4210\)/);
   assert.match(main, /default: the network's seed nodes\)/);
   assert.match(main, /mainnet \(default\), testnet, or local\n/);
-  assert.ok(!/testnet N|test network|--reward/.test(main), 'no testnet words and no node rewards on mainnet');
+  assert.ok(!/testnet N|test network/.test(main), 'no testnet words on mainnet');
+  assert.match(main, /--reward <0x\.\.\.>        on the testnet: announce/); // from 1.2.5: every option is in the help
   const rehearsal = help(NETWORKS.rehearsal, 'rehearsal');
   assert.match(rehearsal, /for the Nostra mainnet rehearsal \(test coins\)/);
   assert.match(rehearsal, /mine rehearsal N/);

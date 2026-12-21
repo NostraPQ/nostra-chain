@@ -3,11 +3,12 @@
 //   very payment as the proof of the next counter. Paying the same again then signed a second payment, and both could go in.
 // - Answers with the wrong types, or without an end.
 // The real wallet.js against a made-up node over https on this computer. No chain and no real coins.
+import './home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:https';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fromHex } from '../bytes.js';
@@ -37,7 +38,8 @@ async function setup(t, name = 'instant') {
       req.on('data', part => { body += part; }).on('end', () => {
         const payment = decodePayment(fromHex(JSON.parse(body).payment), network);
         node.posted.push(payment);
-        reply(200, { id: payment.id });
+        if (node.mute) return req.socket.destroy();
+        return reply(200, { id: payment.id });
       });
       return;
     }
@@ -53,6 +55,8 @@ async function setup(t, name = 'instant') {
     if (typeof special === 'number') return reply(special, { error: 'Not now.' });
     if (special) return reply(200, special);
     const one = kept.find(p => path === `payments/${p.id}`), signed = kept.find(p => path === `signed/${p.id}`);
+    const busy = node.posted.find(p => path === `signed/${p.id}`), refusal = busy && node.signed?.(busy);
+    if (refusal) return reply(refusal, { error: 'Not now.' });
     if (one) return reply(200, view(one));
     if (signed) return reply(200, { payment: Buffer.from(signed.bytes).toString('hex') });
     return reply(404, { error: 'There is no payment like this.' });
@@ -309,4 +313,91 @@ test('(1.2.4) two sends at the same time: neither writes its older list over the
   assert.ok(list.some(p => p.id === added.id), 'the other send\'s payment is still in the list');
   assert.equal(list.length, 3);
   assert.equal(list[0].inBlock, 900, 'and what this send learned is written too');
+});
+
+test('(1.2.5) a node on another computer that never answered is not believed when it says the payment arrived', async t => {
+  const wallet = await setup(t);
+  if (!wallet) return;
+  const { node, send } = wallet;
+  node.mute = true;
+  await assert.rejects(send(shop, '5'), /may have been sent/);
+  Object.assign(node, { mute: false, say: 'block', posted: node.posted.slice(0, 1) }); // it came twice, the same bytes
+  await assert.rejects(send(shop, '5'), error => /The node says it is in block 900, but this wallet can't check that/.test(error.message) && !/did arrive/.test(error.message));
+  assert.equal(node.posted.length, 1);
+});
+
+test('(1.2.5) a damaged list of sent payments is never taken for an empty one', async t => {
+  const wallet = await setup(t);
+  if (!wallet) return;
+  const { node, run, send, journal } = wallet;
+  await send(shop, '5');
+  node.say = 'block';
+  const good = readFileSync(journal, 'utf8');
+  for (const bad of [good.slice(0, 200), '', '{}', '[1]', '[{"id":"x"}]']) {
+    writeFileSync(journal, bad);
+    await assert.rejects(send(shop, '5'), error => error.exit === 1 && /can't be read: .*sent\.json\. .*so nothing was sent\. Look at your last payments first \(nostra wallet history|can't be read: .*node wallet\.js history/.test(error.message));
+    await assert.rejects(run('resend', node.posted[0].id.slice(0, 10)), /can't be read/);
+    assert.equal(readFileSync(journal, 'utf8'), bad, 'it is kept as it is');
+  }
+  assert.equal(node.posted.length, 1, 'nothing was signed');
+  writeFileSync(journal, good);
+  // It goes missing, or breaks, while the node is being asked: what was read before still holds.
+  for (const ruin of [() => rmSync(journal), () => writeFileSync(journal, 'cut o')]) {
+    node.asked = p => { if (p.id === node.posted[0].id) { ruin(); } return null; };
+    await assert.rejects(send(shop, '5'), /already paid this address the same amount|can't be read/);
+    node.asked = null;
+    writeFileSync(journal, good);
+  }
+  assert.equal(node.posted.length, 1);
+  rmSync(journal); // no list at all is an empty one, as on a new computer
+  await send(other, '1');
+  assert.equal(node.posted.length, 2);
+});
+
+test('(1.2.5) six sends at the very same moment: all six are on the list, and nothing is left behind', async t => {
+  const wallet = await setup(t);
+  if (!wallet) return;
+  const { node, send, journal } = wallet;
+  await send(shop, '1');
+  writeFileSync(`${journal}.lock`, '1'); // a lock from a wallet that was stopped long ago
+  const { utimesSync } = await import('node:fs');
+  utimesSync(`${journal}.lock`, 1, 1);
+  await Promise.all([2, 3, 4, 5, 6, 7].map(n => send(other, String(n), '--again')));
+  const list = JSON.parse(readFileSync(journal, 'utf8'));
+  assert.equal(new Set(list.map(p => p.id)).size, 7);
+  assert.equal(list.length, 7);
+  assert.equal(existsSync(`${journal}.lock`), false);
+  assert.deepEqual(readdirSync(join(journal, '..')).filter(name => /\.new$/.test(name)), []);
+});
+
+test('(1.2.5) the same send twice within one block is one payment: on the list once, and resend finds it', async t => {
+  const wallet = await setup(t);
+  if (!wallet) return;
+  const { node, run, send, journal } = wallet;
+  await send(shop, '5');
+  await send(shop, '5'); // the node says it knows nothing: the same counter, height and amount, so the very same bytes
+  assert.equal(node.posted[0].id, node.posted[1].id);
+  const list = JSON.parse(readFileSync(journal, 'utf8'));
+  assert.equal(list.length, 1);
+  writeFileSync(journal, JSON.stringify([list[0], list[0]])); // as 1.2.4 left it
+  assert.equal((await run('resend', list[0].id)).id, list[0].id);
+});
+
+test('(1.2.5) no answer about the proof of a replacement is "no answer", not "the node doesn\'t have it"', async t => {
+  const wallet = await setup(t);
+  if (!wallet) return;
+  const { node, send, view } = wallet;
+  await send(shop, '5');
+  await send(other, '5'); // the same counter
+  const [first, second] = node.posted;
+  node.say = 'waiting';
+  node.change = account => ({ ...account, nonce: '1', nextNonce: '1', payments: [{ ...view(second), height: 900 }] });
+  node.asked = p => (p.id === second.id ? { ...view(p), height: 900 } : 404);
+  let asked = 0;
+  node.signed = p => (p.id === second.id && ++asked > 1 ? 429 : null); // the counter's own proof is answered, the next one isn't
+  await assert.rejects(send(other, '6'), error => /didn't answer about an earlier payment/.test(error.message) && !/doesn't have it/.test(error.message));
+  node.signed = null;
+  await send(other, '6');
+  assert.equal(node.posted.length, 3);
+  assert.equal(first.nonce, second.nonce);
 });

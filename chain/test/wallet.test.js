@@ -1,5 +1,6 @@
 // The terminal wallet (wallet.js), run as a user would: new, address, receive, balance, send, history, restore,
 // export-backup and change-keys, with the 24-word wallet file and with a wallet file from before 0.3.1.
+import './home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

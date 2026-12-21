@@ -67,7 +67,25 @@ test('(1.2.3) /api/charts takes the span after the path or as ?span=', async t =
   assert.deepEqual(week.body, (await get('/charts/week', local)).body, '?span=week is /charts/week');
   assert.deepEqual(all.body, (await get('/charts/all', local)).body);
   assert.deepEqual(asked, ['day', 'week', 'all', 'week', 'all'], 'and not the day');
-  assert.equal((await get('/charts?span=year', local)).code, 404);
+  assert.equal((await get('/charts?span=year', local)).code, 400);
+});
+
+test('(1.2.5) addresses: nothing may follow a name that takes nothing, HEAD is answered, and a big number is a big number', async t => {
+  const { node, get, port } = await api(t);
+  mineMany(node.chain, 3);
+  const local = '127.0.0.1';
+  for (const name of ['status', 'network', 'supply', 'stats', 'reorgs', 'search', 'miners', 'work']) assert.equal((await get(`/${name}/height`, local)).code, 404, name);
+  for (const path of ['/status', '/status/', '/blocks/1', '/charts/week']) assert.equal((await get(path, local)).code, 200, path);
+  const all = (await get('/blocks', local)).body;
+  for (const big of ['9999999999', '99999999999', '9'.repeat(400)]) {
+    assert.deepEqual((await get(`/blocks?before=${big}`, local)).body, all, 'as every number above the newest block');
+    assert.equal((await get(`/accounts?page=${big}`, local)).code, 200);
+    assert.equal((await get(`/payments?limit=${big}`, local)).code, 200);
+  }
+  for (const wrong of ['0', '000', '-1', '1.5', 'abc', '']) assert.equal((await get(`/blocks?before=${wrong}`, local)).code, 400, wrong);
+  const head = await fetch(`http://127.0.0.1:${port}/api/status`, { method: 'HEAD' });
+  assert.equal(head.status, 200); assert.equal(await head.text(), '');
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/nothing`, { method: 'HEAD' })).status, 404);
 });
 
 test('(1.2.4) the signature routes share one budget across all visitors, charged only right before a signature check', async t => {

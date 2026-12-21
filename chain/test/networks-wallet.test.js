@@ -1,6 +1,7 @@
 // One wallet file on two networks. A key change on the testnet must never decide the keys that sign on the mainnet:
 // the wallet takes the key generation from each network's own chain, and a file from before 0.3.1, whose list of
 // new keys can follow one network only, doesn't change or use changed keys on a network with the mainnet's rules.
+import './home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

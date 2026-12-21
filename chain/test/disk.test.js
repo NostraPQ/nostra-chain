@@ -1,4 +1,5 @@
 // The disk alarm in check.js: a full disk stops a node, and full 4 MB blocks would add 5.8 GB a day.
+import './home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

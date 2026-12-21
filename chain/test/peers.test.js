@@ -370,7 +370,7 @@ test('when more than half the places are taken, nodes that send nothing useful a
   await until(() => node.peers.connections.size === 0);
 });
 
-test('forged short payments from a node are checked once each, rate limited, and get the node banned', async t => {
+test('forged short payments from a node are checked once each, rate limited, and the node is let go, never banned', async t => {
   const logs = [];
   const node = await starter(t)(4304, [], { banLoopback: true, log: line => logs.push(line) });
   mine(node.chain, { miner: ana.address });
@@ -382,13 +382,19 @@ test('forged short payments from a node are checked once each, rate limited, and
   assert.throws(() => node.queue.add(forge(0)), error => error.badSignature);
   assert.equal(node.queue.refused.size, 1);
   assert.throws(() => node.queue.add(forge(0)), error => error.badSignature && !error.cheat);
-  // A node that sends five forgeries is banned.
+  // A node at our tip that sends 21 forgeries in an hour is let go, and waits ten minutes before it may come back. It is never banned
+  // (1.2.5: five were a day's ban, and a node on a block of its own at the same height sends such payments with good faith).
   const socket = await rogue(4304, { work: node.chain.tip.work }); // from 1.2.4 strikes count only from a node at our tip
   await until(() => node.peers.count === 1);
   socket.resume();
-  for (let i = 1; i <= 5; i++) socket.write(encodeMessage(TYPES.payment, forge(i)));
+  for (let i = 1; i <= 20; i++) socket.write(encodeMessage(TYPES.payment, forge(i)));
+  await until(() => [...node.peers.unstruckTimes.values()][0]?.length === 20);
+  assert.equal(node.peers.count, 1, 'twenty of them are still forgiven');
+  socket.write(encodeMessage(TYPES.payment, forge(21)));
   await isDropped(socket);
-  assert.ok(logs.some(line => /bad signatures/.test(line)) && logs.some(line => /Banned/.test(line)));
+  assert.ok(logs.some(line => /bad signatures/.test(line)));
+  assert.ok(!logs.some(line => /Banned/.test(line)) && !node.peers.banned('127.0.0.1') && node.peers.strikes.size === 0, 'let go, not banned');
+  assert.equal(node.peers.cooling.size, 1);
   // The forgeries don't block the real payment, which has the same id.
   assert.equal(node.queue.add(real).id, node.queue.refused.size > 0 && [...node.queue.payments.keys()][0]);
   // Rate limit: a burst of 200, then 20 a second.
@@ -545,4 +551,44 @@ test('(1.2.2) the network height comes from the newest header and the clock, not
   assert.deepEqual(networkHeight({ height: 7495, time: now - 599 }, now, 60), { height: 7504, exact: true });
   // A clock behind the header: never below the header itself.
   assert.deepEqual(networkHeight({ height: 100, time: now + 500 }, now, 60), { height: 100, exact: true });
+});
+
+// --- 1.2.5 ------------------------------------------------------------------------------------------------------------
+test('(1.2.5) a node that was let go isn\'t looked for again while it cools off, whatever port it lists', async t => {
+  const node = await starter(t)(4386, [], { find: true, findEvery: 60_000, log: () => {} }), tried = [];
+  node.peers.dial = to => tried.push(String(to));
+  for (let port = 4300; port < 4340; port++) node.peers.know(`203.0.113.7:${port}`);
+  node.peers.know('198.51.100.2:4300');
+  node.peers.cooling.set('203.0.113.7', Date.now() + 60_000);
+  for (let i = 0; i < 60; i++) node.peers.findMore();
+  assert.deepEqual(tried, ['198.51.100.2:4300']);
+  node.peers.cooling.set('203.0.113.7', Date.now() - 1); // over
+  node.peers.findMore();
+  assert.match(tried[1], /^203\.0\.113\.7:/);
+});
+
+test('(1.2.5) /api/status: a dialled stranger that only claims more work ends `synced`, but not `catchingUp`; a held payment is said', async t => {
+  const start = starter(t), node = await start(4386, [], { api: 4387 }), friend = await start(4388, [4386]);
+  mineMany(node.chain, REWARD_WAIT + 3, { miner: ana.address });
+  await until(same(node, friend));
+  const status = async () => (await fetch('http://127.0.0.1:4387/api/status')).json();
+  await until(async () => (await status()).catchingUp === false && (await status()).synced);
+  const liar = await rogue(4386, { work: 10n ** 12n });
+  t.after(() => liar.destroy());
+  await until(() => node.peers.count === 2);
+  [...node.peers.connections].find(peer => peer.work === 10n ** 12n).dialled = 4399; // as if this node had picked it from its address list
+  const now = await status();
+  assert.equal(now.synced, false); assert.equal(now.catchingUp, false);
+  // A payment that comes before the one ahead of it.
+  const send = async payment => { const r = await fetch('http://127.0.0.1:4387/api/payments', { method: 'POST', body: JSON.stringify({ payment: Buffer.from(payment).toString('hex') }) }); return { code: r.status, ...await r.json() }; };
+  const second = pay(ana, ben, { nonce: 1n });
+  for (let i = 0; i < 2; i++) { const r = await send(second); assert.equal(r.code, 400); assert.equal(r.held, true); }
+  assert.equal((await send(pay(ana, ben, { nonce: 5n, fee: 1n }))).held, undefined);
+  const { now: clock } = node.chain;
+  node.chain.now = () => clock.call(node.chain) + 26 * 60 * 60; // nobody claims anything, but the newest block is over a day old
+  assert.equal((await status()).catchingUp, true);
+  node.chain.now = clock;
+  assert.equal((await status()).catchingUp, false);
+  node.chain.alone = true;
+  assert.equal((await status()).catchingUp, true);
 });

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { Chain } from '../chain.js';
-import { Miner } from '../miner.js';
+import { Miner, linuxLeft, roomForTable } from '../miner.js';
 import { randomxFrom } from '../rules.js';
 import { Queue } from '../queue.js';
 import { memoryStore, mineMany, network, newChain, person, until } from './helpers.js';
@@ -105,4 +105,48 @@ test('past the RandomX switch the miner mines RandomX blocks the chain takes, an
     const header = chain.blockBytes(chain.best[height]).subarray(0, 117);
     assert.ok(chain.workHash(header, height, chain.best[height - 1]) <= chain.network.randomx.start);
   }
+});
+
+test('(1.2.5) the big RandomX table is made only where there is room for it, also under a limit, and the miner says why not', { timeout: 120_000 }, async () => {
+  const GB = 2 ** 30, MB = 2 ** 20;
+  for (const [total, left, room] of [[16 * GB, 9 * GB, true], [8 * GB, 2800 * MB, true], [8 * GB, 2799 * MB, false], [3910 * MB, 3800 * MB, false], [2 * GB, 1.5 * GB, false], [64 * GB, 1.6 * GB, false]]) { // the last: a service limited to 2 GB
+    assert.equal(roomForTable({ total, left }).room, room, `${total / GB} GB, ${left / GB} GB left`);
+  }
+  const chain = new Chain({ network: { ...network, randomx: randomxFrom(3, 1n) }, store: memoryStore() });
+  const logs = []; let asked = 0;
+  const miner = new Miner({ chain, queue: new Queue(chain), address: person('ana').address, log: line => logs.push(line), roomFor: () => { asked++; return roomForTable({ total: 64 * GB, left: 1.6 * GB }); } });
+  chain.onChange = () => miner.update();
+  assert.equal(asked, 0, 'below the switch nobody needs a table');
+  await until(() => chain.tip.height >= 5);
+  await miner.close();
+  assert.equal(miner.mode, 'RandomX, light');
+  assert.equal(asked, 1);
+  assert.deepEqual(logs.filter(line => /small table/.test(line)), ['Mining RandomX with the small table (256 MB): only 1,638 MB of memory are left here. The big one makes a thread about six times as fast, and needs a computer with 4 GB and about 2.8 GB free. It looks again at the next start.']);
+});
+
+test('(1.2.5) what is left on Linux: what is really free, and every limit from the program\'s own group up', () => {
+  const MB = 2 ** 20, G = '/sys/fs/cgroup', free = mb => `MemTotal:  8126464 kB\nMemFree:  102400 kB\nMemAvailable:  ${mb * 1024} kB\n`;
+  const left = files => Math.round(linuxLeft(path => { if (path in files) return String(files[path]); throw new Error('ENOENT'); }) / MB);
+  const size = mb => (mb === 'max' ? mb : mb * MB);
+  // group: [memory.max, memory.current, file cache it can give back, memory.high], in MB
+  const v2 = (at, groups, own = '0::/system.slice/nostra.service\n') => ({ '/proc/meminfo': free(at), '/proc/self/cgroup': own, ...Object.fromEntries(Object.entries(groups).flatMap(([group, [max, used, cache = 0, high = 'max']]) => [
+    [`${G}${group}/memory.max`, size(max)], [`${G}${group}/memory.high`, size(high)], [`${G}${group}/memory.current`, size(used)], [`${G}${group}/memory.stat`, `anon 1\ninactive_file ${cache * MB}\nactive_file 5\n`]])) });
+  const service = '/system.slice/nostra.service', slice = '/system.slice', docker = '/system.slice/docker-1.scope';
+  for (const [what, files, mb] of [
+    ['no limit: what the system can hand out, its file cache included, not only what is empty', v2(6000, {}), 6000],
+    ['a service without a limit of its own', v2(6000, { [service]: ['max', 400], [slice]: ['max', 900] }), 6000],
+    ['a limit with room, on a computer that is nearly full', v2(1000, { [service]: [3500, 430] }), 1000],
+    ['a limit of 2 GB', v2(7000, { [service]: [2048, 430] }), 1618],
+    ['the file cache inside a limit can be given back', v2(7000, { [service]: [3500, 760, 330] }), 3070],
+    ['MemoryHigh', v2(7000, { [service]: ['max', 430, 0, 2048] }), 1618],
+    ['a limit on the slice above', v2(6000, { [service]: ['max', 430], [slice]: [2048, 500] }), 1548],
+    ['a container that sees its own group as the top', v2(9000, { '': [2048, 430] }, '0::/\n'), 1618],
+    ['a container with the computer\'s name for its group, which it sees as the top', v2(9000, { '': [2048, 430] }, `0::${docker}\n`), 1618],
+    ['a container that sees the computer\'s whole tree', v2(9000, { [docker]: [2048, 430] }, `0::${docker}\n`), 1618],
+    ['over the limit already', v2(9000, { [service]: [400, 430] }), 0],
+    ['the older kind of groups', { '/proc/meminfo': free(9000), '/proc/self/cgroup': '5:cpu,cpuacct:/x\n4:memory:/docker/1\n0::/x\n', [`${G}/memory/docker/1/memory.limit_in_bytes`]: 2048 * MB, [`${G}/memory/docker/1/memory.usage_in_bytes`]: 500 * MB,
+      [`${G}/memory/docker/1/memory.stat`]: `inactive_file 1\ntotal_inactive_file ${70 * MB}\n`, [`${G}/memory/memory.limit_in_bytes`]: '9223372036854771712', [`${G}/memory/memory.usage_in_bytes`]: 900 * MB }, 1618],
+    ['no groups to read', { '/proc/meminfo': free(3000) }, 3000],
+  ]) assert.equal(left(files), mb, what);
+  assert.ok(linuxLeft(() => { throw new Error('nothing can be read'); }) > 0, 'then what Node.js says');
 });

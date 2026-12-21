@@ -151,7 +151,7 @@ test('(1.2.4) the wallet\'s height bound starts at the newest checkpoint, and re
   const mainnetLike = { name: 'nostra-mainnet-1', startTime: Date.UTC(2026, 11, 14, 14, 38, 5) / 1000, blockSeconds: 60, checkpoints: { 5820: ANCHORS['nostra-mainnet-1'].id } };
   const now = at(2026, 11, 20, 11, 20);
   assert.ok(believableHeight(mainnetLike, now) >= 8556, 'mainnet was at 8,556 then');
-  // A payment's last block counts from no higher than the planned height (W-04): above the real chain, so honest payments
+  // A payment's last block counts from no higher than the planned height : above the real chain, so honest payments
   // get their full day, and at most about 6 h plus the chain's lag since the checkpoint above it.
   assert.ok(plannedHeight(mainnetLike, now) > 8556 && plannedHeight(mainnetLike, now) < 8556 + 600);
   assert.equal(plannedHeight({ ...mainnetLike, checkpoints: {} }, now), null);
@@ -459,7 +459,11 @@ test('(1.2.4) a bad signature counts against a node only when it claims our tip\
   assert.ok([...peers.cooling.values()][0] > Date.now(), 'its new connections wait a while');
   const same = { socket: socket('203.0.113.2'), ready: true, work: tip, tokens: 1000, filled: Date.now() };
   await peers.handle(same, TYPES.payment, new Uint8Array(10));
-  assert.equal([...peers.strikes.values()][0].length, 1, 'at our own tip: a strike');
+  assert.equal(peers.strikes.size, 0);
+  assert.equal([...peers.unstruckTimes.values()].at(-1).length, 1, 'at our own work: counted, no strike (1.2.5: it can be another block at the same height)');
+  const tor = { ...same, socket: socket('127.0.0.1'), onion: true };
+  for (let i = 0; i < 4; i++) await peers.handle(tor, TYPES.payment, new Uint8Array(10));
+  await assert.rejects(peers.handle(tor, TYPES.payment, new Uint8Array(10)), /bad signatures/, 'a Tor visitor keeps the lower limit');
 });
 
 test('(1.2.4) payments from nodes on another tip share one budget of checks: 20 a second', async t => {
@@ -719,13 +723,13 @@ test('(1.2.4) a flooding node gains nothing by claiming another tip: 20 failed c
   const honest = from('203.0.113.42', tip + 1n);
   for (let i = 0; i < 10; i++) await peers.handle(honest, TYPES.payment, new Uint8Array(10));
   assert.equal(looked, 10);
-  // Changing its claim doesn't help: behind us it is counted and let go, at our tip it is struck and banned.
+  // Changing its claim doesn't help: behind us and at our tip it is counted and let go.
   const again = failing(peers, { badSignature: true });
   await peers.handle(from('203.0.113.41', tip - 1n), TYPES.payment, new Uint8Array(10));
   assert.equal(again.checks, 0, 'behind: the same allowance, used up');
   const same = from('203.0.113.41', tip);
-  for (let i = 0; i < 4; i++) await peers.handle(same, TYPES.payment, new Uint8Array(10));
-  await assert.rejects(peers.handle(same, TYPES.payment, new Uint8Array(10)), /bad signatures/);
+  await assert.rejects(async () => { for (let i = 0; i < 30; i++) await peers.handle(same, TYPES.payment, new Uint8Array(10)); }, /bad signatures/);
+  assert.ok([...peers.cooling.values()].some(until => until > Date.now()), 'let go, and its address waits');
   // Through Tor all visitors share one allowance.
   t.mock.timers.tick(2000);
   const tor = failing(peers, { badSignature: true });
@@ -754,4 +758,54 @@ test('(1.2.4) a reserved node gets in while its home cools off', async t => {
     s.on('error', () => {});
   });
   assert.equal(greeted, true);
+});
+
+test('(1.2.5) two blocks at one height: an honest node on the other one is not banned', async () => {
+  const { changeKeys, makeBlock, payShort, pay, person } = await import('./helpers.js');
+  const { Queue } = await import('../queue.js');
+  const ours = newChain(), theirs = newChain(), ana = person('ana-f1'), next = person('ana-f1-next'), ben = person('ben-f1');
+  const both = options => { const block = makeBlock(ours, options); ours.add(block); theirs.add(block); };
+  for (let i = 0; i < 4; i++) both({ miner: ana.address });
+  for (let i = 0; i < 24; i++) both({});
+  both({ payments: [pay(ana, ben, { nonce: 0n })] });
+  ours.add(makeBlock(ours, {}));
+  theirs.add(makeBlock(theirs, { payments: [changeKeys(ana, next, { nonce: 1n })] })); // only their block has the key change
+  assert.equal(ours.tip.work, theirs.tip.work);
+  assert.notEqual(ours.tip.id, theirs.tip.id);
+  const queue = new Queue(ours), peers = new Peers({ chain: ours, queue, submit: (bytes, from, o) => queue.add(bytes, o), port: 4200, log: () => {} });
+  const honest = { socket: socket('203.0.113.51'), ready: true, work: theirs.tip.work, tokens: 1000, filled: Date.now() };
+  for (let i = 0; i < 8; i++) await peers.handle(honest, TYPES.payment, payShort({ ...ana, keys: next.keys }, ben, { nonce: 1n, amount: 100n + BigInt(i) }));
+  assert.ok(queue.checks >= 8, 'their signatures were checked, and failed here');
+  assert.equal(peers.strikes.size, 0, '8 payments with the new keys: before, banned at the 5th');
+  assert.equal(peers.banned('203.0.113.51'), false);
+});
+
+test('(1.2.5) the first failed check counts also when there is no budget for the second', async () => {
+  const { Refused } = await import('../refused.js');
+  const peers = peersFor();
+  mineMany(peers.chain, 3);
+  let checks = 0;
+  peers.submit = (bytes, from, { beforeCheck } = {}) => { beforeCheck?.(); checks++; peers.otherTip.tokens = 0; peers.otherTip.filled = Date.now() + 60_000; beforeCheck?.(); checks++; throw Object.assign(new Refused('no'), { badSignature: true }); };
+  const flood = { socket: socket('203.0.113.61'), ready: true, work: peers.chain.tip.work + 1n, tokens: 1000, filled: Date.now() };
+  for (let i = 0; i < 60; i++) { peers.otherTip.tokens = 1; peers.otherTip.filled = Date.now(); await peers.handle(flood, TYPES.payment, new Uint8Array(10)); }
+  assert.equal(checks, 20, 'then nothing more is checked for this home');
+  assert.equal(peers.failedAt(flood).times.length, 20, 'one payment counts once');
+});
+
+test('(1.2.5) keys an account had two changes ago, in the last blocks, are known too', async () => {
+  const { changeKeys, mine, pay, payShort, person } = await import('./helpers.js');
+  const { Queue } = await import('../queue.js');
+  const chain = newChain(), ana = person('ana-k'), ben = person('ben-k'), [k1, k2, k3, k4] = ['k1', 'k2', 'k3', 'k4'].map(n => person(`ana-${n}`));
+  mineMany(chain, 6, { miner: ana.address });
+  mineMany(chain, 24);
+  mine(chain, { payments: [pay(ana, ben, { nonce: 0n })] });
+  mine(chain, { payments: [changeKeys(ana, k1, { nonce: 1n }), changeKeys(ana, k2, { nonce: 2n, keys: k1.keys, generation: 1 })] });
+  const queue = new Queue(chain), old = keys => payShort({ ...ana, keys }, ben, { nonce: 3n });
+  for (const keys of [ana.keys, k1.keys]) assert.throws(() => queue.add(old(keys)), error => error.stale === true && !error.badSignature);
+  assert.throws(() => queue.add(old(person('nobody').keys)), error => error.badSignature === true);
+  // At most three older keys are tried, whatever an account does.
+  mine(chain, { payments: [changeKeys(ana, k3, { nonce: 3n, keys: k2.keys, generation: 2 }), changeKeys(ana, k4, { nonce: 4n, keys: k3.keys, generation: 3 })] });
+  const before = queue.checks;
+  assert.throws(() => queue.add(payShort({ ...ana, keys: person('nobody').keys }, ben, { nonce: 5n })), error => error.badSignature === true);
+  assert.equal(queue.checks - before, 4);
 });

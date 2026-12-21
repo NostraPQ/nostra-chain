@@ -85,6 +85,9 @@ test('a payment that arrives before the one ahead of it is held, and goes in whe
   assert.throws(() => queue.add(second), error => /counter/.test(error.message) && /held/.test(error.message) && error.held && !error.cheat);
   assert.equal(queue.size, 0);
   assert.equal(queue.heldCount, 1);
+  assert.throws(() => queue.add(second), error => error.held && /held/.test(error.message)); // the same one again: still held (1.2.5)
+  assert.throws(() => queue.add(pay(ana, ben, { nonce: 1n })), error => !error.held); // another one for its place is not
+  assert.equal(queue.heldCount, 1);
   queue.add(pay(ana, cat, { nonce: 0n }));
   assert.equal(queue.size, 2, 'the held one followed');
   assert.equal(queue.heldCount, 0);

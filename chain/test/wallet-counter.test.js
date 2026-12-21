@@ -1,5 +1,6 @@
 // 1.2.3: after a key change, a node on another computer can't prove a made-up counter
 // with a payment it signed itself. The real terminal wallet against an HTTPS node on this computer; an in-memory chain.
+import './home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';

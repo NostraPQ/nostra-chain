@@ -1,5 +1,6 @@
 // The terminal wallet with several named wallets: list, create --name, use, --wallet, overview, tx, send that
 // watches until the payment is in a block, --json for scripts, and what it says when something is wrong.
+import './home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -99,7 +100,7 @@ test('wallets have names: list, create --name, use, and --wallet on every comman
   // Mistakes in the command itself get plain words too.
   await assert.rejects(wallet('ballance'), /nostra wallet doesn't know "ballance"\. Did you mean: nostra wallet balance/);
   await assert.rejects(wallet('overveiw'), /Did you mean: nostra wallet overview/);
-  await assert.rejects(wallet('address', '--colour'), /nostra wallet doesn't know the option --colour\.\nRun nostra wallet help to see the options\./);
+  await assert.rejects(wallet('address', '--colour'), /nostra wallet address doesn't know the option --colour\. See nostra wallet address --help\./);
   const help = await wallet('help');
   assert.equal(await wallet('--help'), help, '--help and -h are the help command');
   assert.equal(await wallet('-h'), help);
@@ -212,7 +213,7 @@ test('overview, send that waits for its block, and tx with both signatures check
   await assert.rejects(wallet('tx'), /Write the payment’s id/);
   await assert.rejects(wallet('tx', 'f'.repeat(64)), /knows no payment with the id f{64}/);
   await assert.rejects(wallet('tx', 'ffffffff'), /No payment starts with ffffffff/);
-  await assert.rejects(wallet('overview', '--network', 'testnet'), /This node is on nostra-instant, and the wallet is set to nostra-testnet-1/);
+  await assert.rejects(wallet('overview', '--network', 'testnet'), /This node is on nostra-instant, and this command is for nostra-testnet-1\. To use this node, add --network instant\./);
   await assert.rejects(wallet('overview', '--network', 'nowhere'), /--network must be one of/);
 });
 
@@ -221,7 +222,7 @@ test('with no node, the wallet says so in plain words', async t => {
   port = await freePort(); // nothing listens here
   const wallet = walletIn(folder);
   const address = (await wallet('new')).match(ADDRESS)[0];
-  await assert.rejects(wallet('balance'), new RegExp(`No node answers at http://127\\.0\\.0\\.1:${port}/api\\. Start one first \\(nostra node, or nostra mine\\)`));
+  await assert.rejects(wallet('balance'), new RegExp(`No node answers at http://127\\.0\\.0\\.1:${port}/api\\. Start one first \\(nostra node --network instant, or nostra mine --network instant\\)`));
   await assert.rejects(wallet('overview', '--json'), /\{"error":"No node answers/);
   await assert.rejects(wallet('send', ben.address, '1', '--yes'), /No node answers/);
   // What needs no node still works.
