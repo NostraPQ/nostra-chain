@@ -1,4 +1,4 @@
-// Nostra's RandomX addon for Node (Node-API). Chain session, 16 Dec 2026. MIT; RandomX itself is tevador's, BSD-3-Clause.
+// Nostra's RandomX addon for Node (Node-API). MIT; RandomX itself is tevador's, BSD-3-Clause.
 //
 //   hash(key, input)          light mode (256 MiB a key): what a node uses to check a block's work. Any thread.
 //   mineSetup(key, threads)   builds the fast-mode dataset (2,080 MiB) for a key, with that many threads. Blocks for seconds.

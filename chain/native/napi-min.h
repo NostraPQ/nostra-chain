@@ -1,6 +1,6 @@
 // The few Node-API (N-API) declarations the RandomX addon uses, written from the documented, stable Node-API C interface
 // (https://nodejs.org/api/n-api.html), so the addon builds without Node's own headers. Node-API's ABI is stable across Node
-// versions; these use version 8 calls only. Chain session, 16 Dec 2026.
+// versions; these use version 8 calls only.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
