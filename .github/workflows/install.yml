@@ -48,7 +48,7 @@ jobs:
   install:
     name: ${{ inputs.what || 'installer' }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 15 || 10 }} # once it has a computer; the wait for one isn't counted
+    timeout-minutes: ${{ (startsWith(matrix.os, 'macos') && 15) || (inputs.what == 'code' && 25) || 10 }} # once it has a computer; the wait for one isn't counted
     strategy:
       fail-fast: false
       matrix:
@@ -224,8 +224,8 @@ jobs:
       - name: The wallet and command tests on Windows (for information, a failure here doesn't turn this run red)
         if: ${{ !cancelled() && inputs.what == 'code' }}
         continue-on-error: true
-        timeout-minutes: 5
-        run: node --test --test-concurrency=1 chain/test/cli.test.js chain/test/wallet.test.js chain/test/wallet-names.test.js chain/test/store.test.js
+        timeout-minutes: 15
+        run: node --test --test-concurrency=1 chain/test/cli.test.js chain/test/wallet.test.js chain/test/wallet-names.test.js chain/test/store.test.js chain/test/launcher.test.js chain/test/cli-sweep.test.js chain/test/wallet-lost-answer.test.js chain/test/miner.test.js chain/test/wallet-own.test.js
         env:
           NOSTRA_PASSWORD: '' # the tests bring their own
 
