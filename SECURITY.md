@@ -8,11 +8,11 @@ https://github.com/NostraPQ/nostra-chain/security/advisories/new (a GitHub accou
 Find a flaw in Nostra and report it privately. Rewards are paid in $NOSTRA from the team's reward pool. A critical bug
 earns up to 500,000 $NOSTRA. The same terms are on https://nostra.sh/bounty.
 
-| Severity | Up to | For example |
+| Severity | Reward | For example |
 |---|---|---|
-| Critical | 500,000 $NOSTRA | Lets someone move coins they don't own, make coins outside the rules, or get past the two-signature rule |
-| High | 100,000 $NOSTRA | Lets someone split the network, stop most nodes, or rewrite settled blocks far more cheaply than the rules allow |
-| Medium | 25,000 $NOSTRA | Crashes nodes from outside, or makes the wallet show or sign something it shouldn't |
+| Critical | Up to 500,000 $NOSTRA | Lets someone move coins they don't own, make coins outside the rules, or get past the two-signature rule |
+| High | Up to 100,000 $NOSTRA | Lets someone split the network, stop most nodes, or rewrite settled blocks far more cheaply than the rules allow |
+| Medium | Up to 25,000 $NOSTRA | Crashes nodes from outside, or makes the wallet show or sign something it shouldn't |
 | Low | 10,000 $NOSTRA | A smaller fault that puts no coins at risk |
 
 The amount is decided per report: how much the flaw puts at risk, and how clear the steps are. The team's decision is final.
@@ -22,6 +22,9 @@ The amount is decided per report: how much the flaw puts at risk, and how clear 
   it is kept for this bounty.
 - **The first valid report wins.** If two people find the same bug, the first valid report gets the reward. One bug earns
   one reward, here or in [Season 1](https://nostra.sh/season).
+- **What counts as a bug.** A wrong result, a crash, or anything that puts coins, keys, payments or nodes at risk. Tips about
+  wording, help texts or design are welcome, but earn no reward. This applies to reports from 21 December 2026, 12 noon,
+  New York time.
 - **Nothing already known.** No reward for a bug we already know about, or one that is already public.
 - **Private, never public.** A bug shown in public first, in an issue, a post or a group, gets no reward.
 - **Test on your own.** Use the testnet or a node of your own, never other people's coins or nodes.
