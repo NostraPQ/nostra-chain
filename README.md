@@ -13,13 +13,13 @@ nostra mine                                      # mine N to it
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-Version 1.2.3. Node.js 22 or later, nothing else.
+Version 1.2.4. Node.js 22 or later, nothing else.
 
 **Real coins.** On the mainnet, N are real coins, and a payment can't be undone. Write down your 24 words and keep
 them offline: nobody can bring a wallet back without them, and nobody from Nostra will ever ask for them. The code
 has had no outside review yet. See [SECURITY.md](SECURITY.md) for how to report a bug, and the bug bounty.
 
-## What changed since the testnet
+## What the mainnet runs
 
 The mainnet runs the same program as the testnet, with the mainnet's rules:
 
@@ -30,8 +30,9 @@ The mainnet runs the same program as the testnet, with the mainnet's rules:
   reward after the halvings run out. The testnet pays a flat 10 a block.
 - **The supply.** At most 1 billion: 500 million from mining (375 million to miners, 125 million burned) and a
   500 million reserve set aside in the first block for the bridge. The reserve has no address and no keys.
-  From 1.2.0, from block 7,369, the bridge rule pays out of it: 1 N for every 2 $NOSTRA locked in the bridge's vault
-  on Robinhood Chain, in batches that 6 of its 8 signers sign. It starts paused, and a resume signed by 6 opens it.
+  From 1.2.0, from block 7,369, the bridge rule issues from it: 1 N for every 2 $NOSTRA locked in the bridge's vault
+  on Robinhood Chain, in batches that 6 of its 8 signers sign. It started paused, and a resume signed by 6 opened it in
+  block 7,393 (19 Dec 2026).
   The bridge code will be open source on GitHub.
   With the burn, fewer than 875 million can ever exist.
 - **Bigger blocks.** Up to 4 MB, every 60 seconds. Miners fill 1 MB by default; `--fill` raises it up to 4 MB.
@@ -41,7 +42,7 @@ The mainnet runs the same program as the testnet, with the mainnet's rules:
 - **Steadier block times.** The difficulty follows the last 60 blocks, and a long wait counts for up to 20 block
   times, so the chain gets back to pace faster when a big miner leaves. A block dated too far behind is refused.
 - **Safer against a fake chain.** Releases carry checkpoints: blocks every node agrees on and never leaves.
-  The testnet has seven. The mainnet's newest is block 5,820, in 1.2.0, and every later release adds a newer one.
+  The testnet has seven. The mainnet's newest is block 5,820, in 1.2.0 and every release since.
   A node refuses a far-away branch before spending any mining checks on it, and a node that keeps sending one is
   banned for a day. Block data is only fetched for a branch whose headers already show more work.
 - **Encrypted links between nodes.** Nodes that both run 1.0.0 or later talk over a protected link: keys agreed with X25519
@@ -78,7 +79,7 @@ same address on the mainnet and the testnet.
 | Network | `nostra-mainnet-1` |
 | Genesis id | `cb1732f5204bf3b933d01f6a96f822279ccd11bceceb9ca20cd7baae2af72967`. Your node shows the same one: `curl -s http://127.0.0.1:4210/api/status`, field `genesis` |
 | Block time | 60 seconds, aimed for. Difficulty follows the last 60 blocks (LWMA), a wait counts for at most 20 block times, and it eases for a block 20 minutes or more late |
-| Mining | Proof of work: scrypt (N=4096, r=8, p=1) up to block 17179, RandomX from block 17,180. Fast mode needs about 2.5 GB of memory |
+| Mining | Proof of work: scrypt (N=4096, r=8, p=1) up to block 17,179, RandomX from block 17,180. Fast mode needs about 2.5 GB of memory |
 | Reward | 89.18378994 N a block to the miner for the first 2,102,400 blocks (about 4 years), then halving; 29.72792999 N a block burned. Spendable after 20 blocks |
 | Supply | At most 1,000,000,000 N: 500 million from mining, 500 million reserve. Fewer than 875 million can ever exist |
 | Block size | 4 MB at most. Miners fill 1 MB unless `--fill` says more |
@@ -88,8 +89,8 @@ same address on the mainnet and the testnet.
 | Ports | 4200 for other nodes, 4210 for the local API (it only listens on `127.0.0.1`) |
 | Seed nodes | `seed1.nostra.sh:4200`, `seed2.nostra.sh:4200`, `seed3.nostra.sh:4200` |
 
-The testnet keeps its own numbers: `nostra-testnet-1`, 10 N a block, 1 MB blocks, 0.0001 N per 1,000 bytes, 7
-confirmations, ports 4300 and 4310, seed `nostra.sh:4300`. The full consensus rules of both are in
+The testnet keeps its own numbers: `nostra-testnet-1`, 10 N a block, 1 MB blocks, RandomX since block 16,100,
+0.0001 N per 1,000 bytes, 7 confirmations, ports 4300 and 4310, seed `nostra.sh:4300`. The full consensus rules of both are in
 [docs/protocol.md](docs/protocol.md).
 
 ## Check the rules yourself
@@ -98,8 +99,8 @@ confirmations, ports 4300 and 4310, seed `nostra.sh:4300`. The full consensus ru
 |---|---|---|
 | At most 1,000,000,000 N: a mining schedule of 500 million and a reserve of 500 million. `supplyLimit()` adds them up to 999,999,999.646304 | [`chain/rules.js` line 78](chain/rules.js#L78) | [`mainnet.test.js`](chain/test/mainnet.test.js): "mainnet has the decided rules and its own first block, and the rehearsal had the same rules" |
 | A quarter of every block's scheduled reward is burned, rewards halve every 2,102,400 blocks, and there is no tail | `MAINNET_REWARD`, [`chain/rules.js` line 41](chain/rules.js#L41) | [`chain.test.js`](chain/test/chain.test.js): "mainnet burns a quarter of each block reward, halves every 2,102,400 blocks and has no tail" |
-| 500 million N in reserve, with no address and no keys. Only the bridge rule pays out of it, from block 7,369 | `MAINNET_RESERVE`, [`chain/rules.js` line 47](chain/rules.js#L47) | [`mainnet.test.js`](chain/test/mainnet.test.js): "the reserve is a number in the rules: no account holds it, and every coin on the chain was mined" |
-| The bridge pays out of the reserve only batches signed by 6 of its 8 signers, with both signatures each, in lock order, at most 50,000,000 N released in any 1,440 blocks, after a 30-block wait that 2 signers can pause | `applyRelease`, [`chain/bridge.js` line 235](chain/bridge.js#L235) | [`bridge-rule.test.js`](chain/test/bridge-rule.test.js): "R27 the team servers (0–4) alone can neither release nor resume", "R11 daily limit", "R14 pause needs 2 real signers" |
+| 500 million N in reserve, with no address and no keys. Only the bridge rule issues from it, from block 7,369 | `MAINNET_RESERVE`, [`chain/rules.js` line 47](chain/rules.js#L47) | [`mainnet.test.js`](chain/test/mainnet.test.js): "the reserve is a number in the rules: no account holds it, and every coin on the chain was mined" |
+| The bridge issues only batches signed by 6 of its 8 signers, with both signatures each, in lock order, at most 50,000,000 N released in any 1,440 blocks, after a 30-block wait that 2 signers can pause | `applyRelease`, [`chain/bridge.js` line 235](chain/bridge.js#L235) | [`bridge-rule.test.js`](chain/test/bridge-rule.test.js): "R27 keys 0–4 alone can neither release nor resume", "R11 daily limit", "R14 pause needs 2 real signers" |
 
 `npm test` runs these and every other test (see [Run the tests](#run-the-tests)). Only these two files, in under a minute:
 `node --test chain/test/chain.test.js chain/test/mainnet.test.js`. The files in `chain/`, apart from the tests,
@@ -126,7 +127,8 @@ dataset); one with less mines in light mode, which is several times slower. The 
 
 To update later (from 1.2.1): `nostra update`. It reads the newest version from nostra.sh, checks the archive against
 [SHA256SUMS-mainnet](SHA256SUMS-mainnet) and keeps your chain and your wallet; `nostra update --check` only says
-whether there is a newer release. On Windows it changes nothing and gives you the installer line to run again.
+whether there is a newer release. On Windows it changes nothing and gives you the installer line to run again: stop
+your node or miner first (Windows can't replace files a running node uses), then run it, then start the node again.
 
 On Windows, in PowerShell (no admin rights needed):
 
@@ -248,7 +250,7 @@ From the repository folder:
 npm test
 ```
 
-385 tests, and all 385 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
+444 tests, and all 444 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
 [Actions page](https://github.com/NostraPQ/nostra-chain/actions). They cover the payment formats and both signatures,
 NIST's ACVP known answers for ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay
 across networks, double spends, reorganisations and the private-miner attack, difficulty on both networks' numbers,
@@ -265,7 +267,7 @@ to 4400 on `127.0.0.1`, so stop a local node first.
   paths changed. See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - `docs/protocol.md`: the consensus rules.
-- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.3, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
+- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.4, 1.2.3, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
 - `release/build.py`: builds this version's archives again from this repository.
 
 ## Licence

@@ -41,7 +41,8 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2 and 1.2.3. Where the testnet code (0.3.4) differs, it says so.
+This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.2.3 and 1.2.4.
+The testnet has needed the same code (1.1.0-rc1 or later) since its block 16,100.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
 in `docs/protocol.md` to make a review easy.
@@ -54,15 +55,15 @@ Protected:
   Payments carry an expiry: by default about a day of blocks, after which they can't go into any block.
 - **Links between nodes are encrypted from 1.0.0 (mainnet).** Two nodes agree on keys with X25519 and ML-KEM-768 at
   once, so a link stays private unless both are broken. Every message is then encrypted and can't be changed on the
-  way (ChaCha20-Poly1305), and each node proves with an ML-DSA-65 signature that it holds its node key. The 0.3.4
-  testnet links are not encrypted.
+  way (ChaCha20-Poly1305), and each node proves with an ML-DSA-65 signature that it holds its node key. A link
+  to a testnet node from before 1.0.0 is not encrypted.
 - A node that has caught up never rewrites more than 30 of its own blocks on the mainnet (6 on the testnet), so a
   private miner can't reverse a payment with more confirmations than that. The wallet counts a mainnet payment as
   final after 100 blocks. The limit holds for a node that has caught up: a node that just started, also after a restart,
   follows the chain with the most work until it has caught up.
-- A new node finds the network through three starter nodes on separate servers (one on the testnet). Every release
-  after the first adds a checkpoint and a lowest amount of work, so a new node can't be held on a made-up chain. The
-  testnet has these already.
+- A new node finds the network through three starter nodes on separate servers (one on the testnet). Releases
+  after the first carry a checkpoint (the newest is block 5,820, from 1.2.0 on) and a lowest amount of work, so a new node
+  can't be held on a made-up chain. The testnet has these too.
 - Limits on peers, message sizes, payments from peers and API requests, and bans for nodes that break the rules.
 - From 1.1.0, a web page can't make a node on the same computer take a payment, a key change or mined work: a POST that a
   browser sends must say it is JSON, which a page can only do after the node said yes to it. Behind a web server,
@@ -72,16 +73,35 @@ Protected:
   the clock, and the next counter against a payment the account signed. `nostra tx` shows what the signed payment says.
   From 1.2.3, after a key change that payment must be signed with this wallet's own keys of some generation (the node's
   word about the account's keys no longer counts), and it no longer forgets a payment it sent because of such a proof.
+  From 1.2.4 the height bound starts at the newest checkpoint instead of the network's start, and the wallet and the live
+  screen take every control character out of what a node says, so a node can't write to the terminal or its clipboard.
+- From 1.2.4 a public node treats every connection from its own computer as an onion visitor (Tor hands them all over
+  there): they share 32 places and push each other out when one sent nothing useful for a minute, can't name addresses
+  for the node to dial, are never sent local addresses, and count as one home in the node count. A RandomX cache for a
+  key other than the one the next block needs is built at most every 10 s, and never pushes that one out.
+- From 1.2.4 a node that just started, or was cut off, counts as caught up again only once a node it was told to dial
+  (a seed, --peer) is connected and has no more work: one node that connects to it can't end that. A node that is
+  behind passes on no payments from other nodes (a payment valid only under keys an account has since changed got it
+  banned by its peers). Losing branches keep at least maxReorg + 2 full blocks in memory, so a reorganisation the
+  rules allow always fits. The terminal wallet also checks the key generation the node names against the counter proof.
+  A payment signed with keys its account changed in the last 10 blocks is refused without a strike, a bad signature counts
+  against a node only when it claims this node's tip, and strikes count for an hour. Before its greeting a connection may
+  send only a greeting. The API's signature and work routes share one budget across all visitors, charged only right
+  before a check.
+- From 1.2.4 the terminal wallet keeps a payment it signed on its list until its last block is past by the node's height
+  and by this computer's clock when it uses a node on another computer: such a node's word that a payment is in a block
+  doesn't count. Paying the same address the same amount again asks first (scripts: `--repeat`). It can't know more than
+  that: for certainty use your own node.
 - Veil mode (`--proxy socks5h://...`, from 1.1.0) reaches other nodes only through a SOCKS5 proxy such as Tor, so they don't
   see this computer's address. The proxy looks the names up, the node never dials another node directly, and it refuses
   `--public` with it. From 1.2.2, with no `--peer`, it uses the seeds' onion addresses and tries only onion addresses.
   It doesn't hide the reward address or the blocks it mines, and a wallet that uses a node on another
   computer connects to that node directly.
-- From 1.1.0, the bridge rule (from 1.2.0: from block 7,369) pays out of the reserve only batches signed by 6 of its 8 signers,
+- From 1.1.0, the bridge rule (from 1.2.0: from block 7,369) issues NOSTRA on the mainnet only in batches signed by 6 of its 8 signers,
   each with both ML-DSA-65 and SLH-DSA, in lock order and never twice, at most 50,000,000 N released in any 1,440 blocks, and
   only after a 30-block wait that any 2 signers can stop with a pause. After a resume no batch signed before it can come
-  back, and what it keeps waits 30 blocks again. From 1.2.0 it starts paused: only a resume signed by 6 opens it.
-  The bridge code will be open source on GitHub.
+  back, and what it keeps waits 30 blocks again. It started paused, and a resume
+  signed by 6 opened it in block 7,393 (19 Dec 2026).
 - `nostra update` (from 1.2.1) installs only an archive whose SHA-256 is the one in nostra.sh's `SHA256SUMS-mainnet`,
   only a version newer than the running one, and changes nothing on any mismatch. It trusts nostra.sh as the installer
   does. On Windows it installs nothing.
