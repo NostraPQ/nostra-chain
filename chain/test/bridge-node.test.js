@@ -13,6 +13,7 @@ import { encodeMessage, TYPES } from '../peers.js';
 import { Queue } from '../queue.js';
 import { Refused } from '../refused.js';
 import { NETWORKS } from '../rules.js';
+import { Stats } from '../stats.js';
 import { balance, freePort, makeBlock, memoryStore, mine, mineMany, pay, person, until } from './helpers.js';
 import { N, PAUSE, RESUME, control, entry, release, stopSigning, testBridge, testNetwork } from './bridge-kit.js';
 
@@ -60,8 +61,8 @@ test('N01 a release sent to the API goes into a block, is paid after the wait, a
   assert.equal(node.chain.tip.height, releasedAt + 3);
   assert.equal(balance(node.chain, who('alice')), 500n * N);
   assert.equal(balance(node.chain, who('bob')), 50n * N);
-  // The text for people says which rule pays out of the reserve.
-  assert.match((await api(port, 'network')).json.reserve, /no address and no keys\. Only the bridge rule pays out of it, from block 3$/);
+  // The text for people says which rule issues from the reserve.
+  assert.match((await api(port, 'network')).json.reserve, /no address and no keys\. Only the bridge rule issues from it, from block 3$/);
   const supply = (await api(port, 'supply')).json;
   assert.deepEqual(supply.reserve, { set: String(500_000_000n * N), claimed: String(550n * N), pending: '0', left: String(500_000_000n * N - 550n * N), voided: '0' });
   // What holders were paid circulates too: `circulating` is every balance added up, to the unit.
@@ -98,12 +99,18 @@ test('N02 a reorg undoes releases and payouts exactly, and the release comes bac
   mineMany(chain, 3); // paid
   assert.equal(balance(chain, who('alice')), 500n * N);
   assert.equal(chain.bridge.credited, 2n);
+  // 1.2.4: the payout is in the explorer's balance chart, and goes with the block that paid it.
+  const stats = new Stats(chain);
+  assert.deepEqual(chain.bridgeCredits.get(who('alice').address), [{ height: chain.tip.height, amount: 500n * N }]);
+  assert.equal(stats.balances(who('alice').address).at(-1).balance, String(500n * N));
   assert.equal(queue.bridgeItems.size, 0);
   // A branch with more work and no release replaces those 4 blocks.
   let parent = fork;
   for (let i = 0; i < 5; i++) parent = chain.add(makeBlock(chain, { parent, miner: person('other').address }));
   assert.equal(chain.tip, parent);
   assert.equal(balance(chain, who('alice')), 0n, 'the payout is undone');
+  assert.equal(chain.bridgeCredits.has(who('alice').address), false, 'and its record (1.2.4)');
+  assert.deepEqual(stats.balances(who('alice').address), []);
   assert.equal(chain.bridge.credited, 0n);
   assert.equal(chain.bridge.next, 0n);
   assert.equal(chain.bridgeLog.length, before.log);
@@ -196,9 +203,9 @@ test('N06 a release travels from node to node (over the protected links) and the
   assert.equal(a.queue.bridgeItems.size, 0);
 });
 
-// A node from before 1.0.2 (hello level 2 or lower) takes a bridge item for a payment message that is too big, and bans
+// A node from before 1.1.0 (hello level 2 or lower) takes a bridge item for a payment message that is too big, and bans
 // the node that sent it. So it is never sent one, neither when it arrives nor when it connects later. Payments still go.
-test('N06b a node from before 1.0.2 is never sent a bridge item; payments still go to it', async t => {
+test('N06b a node from before 1.1.0 is never sent a bridge item; payments still go to it', async t => {
   const root = temp(t);
   const port = await freePort();
   const a = await startNode({ network: net, folder: join(root, 'a'), port });
@@ -237,7 +244,7 @@ test('N06b a node from before 1.0.2 is never sent a bridge item; payments still 
   assert.equal(a.queue.bridgeItems.size, 1);
 });
 
-// The chain review's finding 1, end to end in a node: after a resume voids a batch, its old bytes can't come back,
+// End to end in a node: after a resume voids a batch, its old bytes can't come back,
 // neither through the queue nor in a block. The true lock, signed again in the new epoch, goes in.
 test('N07 a voided batch re-sent after the resume is refused by the queue and in a block', async () => {
   const chain = new Chain({ network: net, store: memoryStore() });

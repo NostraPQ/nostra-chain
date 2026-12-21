@@ -163,7 +163,7 @@ test('--proxy and a node that accepts others cannot be combined', async t => {
   await assert.rejects(start({ open: true, proxy: { host: '127.0.0.1', port: 9050 } }), /--public and --proxy do not go together/);
 });
 
-// Review (chain session, 15 Dec 2026): a node in Veil mode never falls back to a direct connection. Here the other node
+// A node in Veil mode never falls back to a direct connection. Here the other node
 // is on this computer's own network address (not 127.x or localhost, which skip the proxy on purpose), so a direct dial
 // would reach it at once. The proxy is down: the node must stay without that node, however long it tries.
 test('with the proxy down, a node in Veil mode never dials directly, even a node it could reach', async t => {

@@ -383,7 +383,7 @@ test('forged short payments from a node are checked once each, rate limited, and
   assert.equal(node.queue.refused.size, 1);
   assert.throws(() => node.queue.add(forge(0)), error => error.badSignature && !error.cheat);
   // A node that sends five forgeries is banned.
-  const socket = await rogue(4304);
+  const socket = await rogue(4304, { work: node.chain.tip.work }); // from 1.2.4 strikes count only from a node at our tip
   await until(() => node.peers.count === 1);
   socket.resume();
   for (let i = 1; i <= 5; i++) socket.write(encodeMessage(TYPES.payment, forge(i)));

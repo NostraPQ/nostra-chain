@@ -1,4 +1,4 @@
-// Report I4 (reported first by Dadang Bachtiar, again by Indrajuni; the fix and these checks by the wallet session, 16 Dec): a
+// Fixed in 1.1.0: a
 // wallet file whose keys don't make the address it names. The address stands outside the lock, so a file made by someone
 // who knows the password could show their address while holding other keys and words. From 1.1.0 the terminal wallet
 // checks the address against the keys wherever the password is used, and once before showing an address to be paid to.
@@ -31,7 +31,7 @@ const node = http.createServer((q, r) => {
     r.setHeader('content-type', 'application/json');
     if (q.method === 'POST') { posted = JSON.parse(b); return r.end(JSON.stringify({ id: 'ab'.repeat(32) })); }
     if (q.url.includes('/status')) return r.end(JSON.stringify({ network: net.name, genesis: net.genesis, height: 5000, synced: true }));
-    if (q.url.includes('/accounts/')) return r.end(JSON.stringify({ address: q.url.split('/').pop().split('?')[0], balance: '5000000000', spendable: '5000000000', nextNonce: '0', generation: 0, keysStored: false, count: 1, payments: [] }));
+    if (q.url.includes('/accounts/')) return r.end(JSON.stringify({ address: q.url.split('/').pop().split('?')[0], balance: '5000000000', spendable: '5000000000', nonce: '0', nextNonce: '0', generation: 0, keysStored: false, count: 1, payments: [] }));
     r.end('{}');
   });
 });

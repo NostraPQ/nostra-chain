@@ -128,7 +128,7 @@ test('a node that does not mine shows the node panel: peers, height, sync, block
   const status = await (await fetch('http://127.0.0.1:4397/api/status')).json();
   assert.deepEqual([status.mining, status.relayed, status.public], [null, { in: 0, out: 0 }, false]);
   const text = await screen(4397, '--frame', '100');
-  for (const word of [/── NODE/, /Height\s+3\b/, /Peers\s+0/, /Relayed\s+0 out\s+0 in/, /up \d+s/, /Reach\s+outgoing only/, /Full node/]) assert.match(text, word); // one screen for both: the node's part (1.0.2)
+  for (const word of [/── NODE/, /Height\s+3\b/, /Peers\s+0/, /Relayed\s+0 out\s+0 in/, /up \d+s/, /Reach\s+outgoing only/, /Full node/]) assert.match(text, word); // one screen for both: the node's part (1.1.0)
   for (const word of [/Hashrate/, /Earned/, /MINER/, /Last 30 min/]) assert.doesNotMatch(text, word);
 });
 
@@ -140,7 +140,7 @@ test('one screen for a node and a miner: loading the chain, Veil mode, and plain
     network: 'nostra-mainnet-1', height: 724, tip: 'ab'.repeat(32), difficulty: '84522782', peers: 17, links: { protected: 7 }, synced: false, miningPaused: true,
     loading: true, waiting: 0, uptime: 600, relayed: { in: 1129, out: 547 }, public: false, veil: false, sync: { work: '15812780713', best: '43131454409' }, mining,
   };
-  const answers = { status, network: { id: 'nostra-mainnet-1', name: 'nostra-mainnet-1', version: '1.0.2', blockTime: 'About 60 seconds' }, blocks: [], stats: { power: 1480000 } };
+  const answers = { status, network: { id: 'nostra-mainnet-1', name: 'nostra-mainnet-1', version: '1.1.0', blockTime: 'About 60 seconds' }, blocks: [], stats: { power: 1480000 } };
   const server = createServer((request, response) => {
     const key = request.url.replace('/api/', '').split(/[/?]/)[0];
     response.writeHead(key in answers ? 200 : 404, { 'content-type': 'application/json' });

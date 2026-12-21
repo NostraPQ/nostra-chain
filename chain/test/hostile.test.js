@@ -116,7 +116,7 @@ test('a node that keeps showing the same far branch is struck, and the fifth str
   };
   await show(); // the first time is not held against it: it may just be on the other side of a split
   for (let repeat = 1; repeat <= 4; repeat++) await show();
-  assert.equal(peers.strikes.get('home-1'), 4);
+  assert.equal(peers.strikes.get('home-1').length, 4); // from 1.2.4 the times of the strikes (they count for an hour)
   await assert.rejects(show(), error => error.cheat && /far back/.test(error.message));
   // Another home showing it for the first time is not struck.
   const peer = stranger(10n ** 9n, 'home-2');
@@ -174,7 +174,8 @@ function junk(count, mark) {
 
 test('blocks of losing branches keep at most MAX_SIDE_BYTES in memory, the oldest going first', () => {
   assert.equal(MAX_SIDE_BYTES, 64_000_000);
-  const chain = new Chain({ network: easy, store: memoryStore() });
+  // From 1.2.4 a mainnet-like chain holds more by default (maxReorg + 2 full blocks: season1-124.test.js); the way blocks go is the same.
+  const chain = new Chain({ network: easy, store: memoryStore(), maxSide: MAX_SIDE_BYTES });
   mineMany(chain, 8);
   const fork = chain.best[7];
   const ids = [];

@@ -8,8 +8,8 @@ import { startNode } from '../node.js';
 import { encodeMessage, TYPES } from '../peers.js';
 import { freePort, network, until } from './helpers.js';
 
-// Report I5 (Indrajuni): a greeting's last 8 bytes say who a node is, but nothing proves them. Whoever answers a dial can
-// send this node's own bytes back. Before 1.0.2 that deleted the address from the ones the node dials, a seed too, until a
+// A greeting's last 8 bytes say who a node is, but nothing proves them. Whoever answers a dial can
+// send this node's own bytes back. Before 1.1.0 that deleted the address from the ones the node dials, a seed too, until a
 // restart. Now it only closes that connection, and the address waits a while before the next dial: long enough that a
 // node listed among its own seeds doesn't keep dialling itself, short enough that an echo can't cut it off for good.
 test('a dial answered with this node\'s own greeting closes, and the address is dialled again after the wait', async t => {

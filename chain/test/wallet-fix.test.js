@@ -1,5 +1,4 @@
-// PRIVATE until the fix is out. Tests for the proposed fix of Indrajuni's C-01 and C-02 (terminal wallet).
-// Put next to the patched wallet.js, in the chain's test folder. Everything runs on this computer: an in-memory chain
+// What the terminal wallet checks on a node it doesn't run (from 1.1.0). Everything runs on this computer: an in-memory chain
 // on the "instant" test network and fake nodes, honest or lying. Ports are picked by the system.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,7 +64,7 @@ function fakeNode(chain, options = {}) {
     if (acc) {
       const a = chain.account(acc[1]), mineWaiting = [...waiting.values()].filter(p => p.from === acc[1]);
       const listed = [...mineWaiting.map(p => view(p)), ...[...inBlock.values()].filter(x => x.p.from === acc[1] || x.p.to === acc[1]).map(x => view(x.p, x.height))];
-      return reply(200, { balance: String(a.balance), spendable: String(a.spendable), nonce: String(a.nonce), nextNonce: String(a.nonce + BigInt(mineWaiting.length) + o.lieCounter), keysStored: a.keysStored, generation: a.generation, count: listed.length, payments: listed });
+      return reply(200, { balance: String(a.balance), spendable: String(a.spendable), nonce: String(a.nonce), nextNonce: String(a.nonce + BigInt(mineWaiting.length) + o.lieCounter), keysStored: a.keysStored, generation: a.generation, count: listed.length, payments: o.hideList ? [] : listed });
     }
     const one = /^payments\/([0-9a-f]{64})$/.exec(path);
     if (one) return inBlock.has(one[1]) ? reply(200, view(inBlock.get(one[1]).p, inBlock.get(one[1]).height)) : waiting.has(one[1]) ? reply(200, view(waiting.get(one[1]))) : reply(404, { error: 'There is no payment like this.' });
@@ -104,7 +103,7 @@ function setup(t) {
 const decoded = hex => decodePayment(fromHex(hex), network);
 const send = (run, at, amount = '5', ...more) => run(at, 'send', shop, amount, '--yes', '--no-wait', ...more);
 
-// --- C-02, the height ---------------------------------------------------------------------------------------------
+// --- The height ---------------------------------------------------------------------------------------------
 test('a height the clock can’t explain is refused, and nothing is signed', async t => {
   const chain = fundedChain(), { run } = setup(t);
   const bad = await node(t, chain, { lieHeight: 2 ** 32 - 1 - 1440 });
@@ -122,7 +121,7 @@ test('the height limit lets real chains through: mainnet ran 1.2 times as fast o
   assert.ok(most(957) + 1440 < 2 * 1440 + 1152 + 1440, 'so a payment stays valid about two days at most, not for ever');
 });
 
-// --- C-02, the counter ----------------------------------------------------------------------------------------------
+// --- The counter ----------------------------------------------------------------------------------------------
 test('a node on another computer must prove its counter with a payment signed by this account', async t => {
   const dir = mkdtempSync(join(import.meta.dirname, '.tmp-tls-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   try {
@@ -142,7 +141,7 @@ test('a node on another computer must prove its counter with a payment signed by
   assert.deepEqual(honest.posted.map(h => decoded(h).nonce), [0n, 1n]);
 });
 
-// --- C-02, sending again --------------------------------------------------------------------------------------------
+// --- Sending again --------------------------------------------------------------------------------------------
 test('the attack from the report: after a counter+1 payment, a second send is stopped; resend sends the same bytes', async t => {
   const chain = fundedChain(), { run, file } = setup(t);
   const bad = await node(t, chain, { lieCounter: 1n, keep: true }); // a node on this computer, so no counter proof
@@ -210,7 +209,7 @@ test('“Sent” only when the node names this very payment', async t => {
   assert.equal(JSON.parse(readFileSync(`${file}.sent.json`, 'utf8')).length, 1, 'kept, to look up or send again');
 });
 
-// --- C-01 -----------------------------------------------------------------------------------------------------------
+// --- What a payment says -----------------------------------------------------------------------------------------------------------
 test('tx shows what the signed bytes say, and a node that says otherwise is named and fails', async t => {
   const chain = fundedChain(), { run } = setup(t);
   const good = await node(t, chain);
@@ -232,4 +231,18 @@ test('tx shows what the signed bytes say, and a node that says otherwise is name
   assert.deepEqual([shown.amount, shown.to, shown.from], ['0.001', shop, ME], 'from the signed bytes');
   assert.deepEqual(shown.nodeDisagrees, ['from', 'to', 'amount', 'fee']);
   assert.equal(shown.statusFrom, 'the node');
+});
+
+// --- 1.2.4 ---------------------------------------------------------------------------------------------------------------
+test('(1.2.4) a lost payment whose replacement cannot be shown leaves the journal once it is past its last block', async t => {
+  const chain = fundedChain(), { run } = setup(t);
+  const lost = await node(t, chain, { keep: true }), good = await node(t, chain, { hideList: true });
+  await send(run, lost.at, '5'); // counter 0, kept back by the node
+  await send(run, good.at, '6'); // another payment at counter 0, through a node that lists nothing (as after a key change: no proof)
+  good.mineWaiting();
+  await assert.rejects(send(run, good.at, '1'), /An earlier payment from this wallet may still go in/, 'before: a warning for good');
+  // The node says the chain is past the lost payment's last block, and the account's counter is past it: it can't go in.
+  const later = await node(t, chain, { hideList: true, lieHeight: chain.tip.height + 1441 });
+  await send(run, later.at, '1');
+  assert.equal(decoded(later.posted.at(-1)).nonce, 1n);
 });

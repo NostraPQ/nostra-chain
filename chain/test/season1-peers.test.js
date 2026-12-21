@@ -1,5 +1,5 @@
-// 1.2.3: Season 1 bug reports B1 (a node connecting again and again got the whole waiting list each time, and restarted the
-// miner's job) and B2 (a copied greeting tail made a node close its own connection to another node). No ports: one Peers
+// 1.2.3: two fixes (a node connecting again and again got the whole waiting list each time, and restarted the
+// miner's job; and a copied greeting tail made a node close its own connection to another node). No ports: one Peers
 // object and connections made of plain objects.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ const socket = () => ({ destroyed: false, writes: [], writableLength: 0, destroy
 const peersFor = (options = {}) => new Peers({ chain: newChain(), queue: { pick: () => [] }, submit() {}, port: 0, log: () => {}, ...options });
 const tail = Buffer.from('4e53540311223344', 'hex'); // another node's greeting tail, as anyone can copy it
 
-test('(1.2.3, B1) a public node takes at most 20 new connections a minute from one home, 120 from the onion service', t => {
+test('(1.2.3) a public node takes at most 20 new connections a minute from one home, 120 from the onion service', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const open = peersFor({ open: true });
   for (let i = 0; i < 20; i++) assert.equal(open.arrive('203.0.113.7', open.newPerMinute), true);
@@ -26,11 +26,12 @@ test('(1.2.3, B1) a public node takes at most 20 new connections a minute from o
   for (let i = 0; i < 100; i++) assert.equal(closed.arrive('203.0.113.7', closed.newPerMinute), true);
 });
 
-test('(1.2.3, B1) a fresh node gets at most 256 KB of waiting payments at once, the rest after 20 s; the miner hears at most once a second', t => {
+test('(1.2.3) a fresh node gets at most 256 KB of waiting payments at once, the rest after 20 s; the miner hears at most once a second', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 });
   const waiting = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, bytes: new Uint8Array(100_000).fill(1) }));
   let told = 0;
   const peers = peersFor({ queue: { pick: () => waiting }, onPeers: () => { told++; } });
+  peers.chain.alone = false; // caught up (from 1.2.4 a node that is still catching up passes nothing on)
   const fresh = () => {
     const peer = { socket: socket(), level: 0, work: 0n, ready: false };
     peers.connections.add(peer);
@@ -52,7 +53,7 @@ test('(1.2.3, B1) a fresh node gets at most 256 KB of waiting payments at once, 
   assert.equal(paymentsTo(gone), 2);
 });
 
-test('(1.2.3, B2) a copied greeting tail no longer closes a node\'s own connection to the node it names', () => {
+test('(1.2.3) a copied greeting tail no longer closes a node\'s own connection to the node it names', () => {
   // Over protected links: the book connection to that node proved its node key; the copy proved another key, or none yet.
   const peers = peersFor();
   const book = { socket: socket(), dialled: '192.0.2.10:4200', once: true, tail, level: 3, ready: true, link: {}, node: 'the real node' };
@@ -72,7 +73,7 @@ test('(1.2.3, B2) a copied greeting tail no longer closes a node\'s own connecti
   assert.equal(book.socket.destroyed, true, 'the same node key: the book connection is the spare');
 });
 
-test('(1.2.3, B2) without links, a plain connection this node didn\'t dial never closes one already here', () => {
+test('(1.2.3) without links, a plain connection this node didn\'t dial never closes one already here', () => {
   const peers = peersFor({ links: 'off' });
   const book = { socket: socket(), dialled: '192.0.2.10:4200', once: true, tail, level: 3, ready: true };
   peers.connections.add(book);

@@ -39,7 +39,7 @@ for (const [route, most] of [['payments', MAX_SENT], ['keys', MAX_SENT], ['bridg
     const json = await post(route, { type: 'application/json', origin: 'https://another.example' });
     assert.notEqual(json.code, 415);
     assert.notEqual(json.code, 429, 'the owner still has every turn');
-    // A program (no Origin, no Sec-Fetch-Site) reaches the route with or without a type, as before 1.0.2.
+    // A program (no Origin, no Sec-Fetch-Site) reaches the route with or without a type, as before 1.1.0.
     for (const type of [undefined, 'text/plain']) {
       const answer = await post(route, { type });
       assert.ok(answer.code !== 415 && answer.code !== 429, `${type}: ${answer.code} ${answer.error}`);

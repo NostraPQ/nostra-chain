@@ -413,7 +413,7 @@ describe('random runs', () => {
   });
 });
 
-describe('the fixes of the chain review (15 Dec)', () => {
+describe('after a resume', () => {
   test('R22 a voided batch can never come back: after a resume its old bytes are refused (real signatures)', async () => {
     const thief = decode(await release(net, 0, [entry('thief', 500_000n * N)]), net);
     let state = applyRelease(at(initialState(), 10), thief, 10, net);
@@ -493,7 +493,7 @@ describe('the fixes of the chain review (15 Dec)', () => {
 
 
 describe("mainnet's signer set: 8 keys, 6 of 8", () => {
-  test('R27 the team servers (0–4) alone can neither release nor resume; the separate machine (5–7) alone can only pause; with 3 of the team they release, even with 2 team servers down', async () => {
+  test('R27 keys 0–4 alone can neither release nor resume; keys 5–7 alone can only pause; with 3 of the others they release, even with 2 keys missing', async () => {
     // Mainnet's numbers (bridge/nostra-rule/mainnet-set.js; in the release, rules.js). check-release.mjs checks they agree.
     const [count, threshold, pause, resume] = [8, 6, 2, 6];
     const set = testNetwork(testBridge({ n: count, threshold, pause, resume }));
@@ -503,7 +503,7 @@ describe("mainnet's signer set: 8 keys, 6 of 8", () => {
     assert.throws(() => decode(byTeam, set), refusedAs('cheat', /size/));
     const byMachine = await release(set, 0, two, { by: [5, 6, 7] });
     assert.throws(() => decode(byMachine, set), refusedAs('cheat', /size/));
-    // The machine's 3 keys + 3 team servers (2 team servers down): it applies, with every signature checked.
+    // Keys 5–7 + 3 of the others (2 missing): it applies, with every signature checked.
     const both = decode(await release(set, 0, two, { by: [0, 1, 2, 5, 6, 7] }), set);
     assert.ok(signaturesValid(both, set.bridge));
     let state = applyRelease(at(initialState(), 10, set), both, 10, set);
@@ -513,12 +513,12 @@ describe("mainnet's signer set: 8 keys, 6 of 8", () => {
     assert.throws(() => decode(alone, set), refusedAs('cheat', /size/));
     state = applyControl(state, decode(await control(set, PAUSE, 0, { by: [6, 7] }), set), 11, set);
     assert.equal(state.paused, true);
-    // The team's 5 keys can't resume (6 needed); the machine + 3 team servers can.
+    // Keys 0–4 can't resume (6 needed); keys 5–7 + 3 of the others can.
     const teamResume = await control(set, RESUME, 1, { by: TEAM, voidFrom: 2n });
     assert.throws(() => decode(teamResume, set), refusedAs('cheat', /size/));
     state = applyControl(state, decode(await control(set, RESUME, 1, { by: [2, 3, 4, 5, 6, 7], voidFrom: 2n }), set), 12, set);
     assert.equal(state.paused, false);
-    // Any 2 team servers can pause too.
+    // Any 2 of keys 0–4 can pause too.
     state = applyControl(state, decode(await control(set, PAUSE, 2, { by: [0, 4] }), set), 13, set);
     assert.equal(state.paused, true);
   });

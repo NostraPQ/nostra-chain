@@ -160,7 +160,7 @@ test('overview, send that waits for its block, and tx with both signatures check
   const asJson = JSON.parse(await wallet('tx', sent.id.slice(0, 10), '--json'));
   assert.deepEqual({ id: asJson.id, status: asJson.status, height: asJson.height, from: asJson.from, to: asJson.to, amount: asJson.amount, fee: asJson.fee, bytes: asJson.bytes },
     { id: sent.id, status: 'confirmed', height: 22, from: main, to: savings, amount: '2', fee: '0.001321', bytes: 13_210 });
-  assert.deepEqual(asJson.signatures, { 'ML-DSA-65': true, 'SLH-DSA-SHA2-128s': true, keys: 'carried' });
+  assert.deepEqual(asJson.signatures, { 'ML-DSA-65': true, 'SLH-DSA-SHA2-128s': true, keys: 'carried', keysChecked: true }); // keysChecked from 1.2.4
 
   // With --wait, send watches until the payment is in a block. A block is mined once the node has the payment.
   const watching = wallet('send', ben.address, '1', '--yes', '--wait');
@@ -174,7 +174,7 @@ test('overview, send that waits for its block, and tx with both signatures check
   // The keys are on the chain now, so this one was the short form: its keys come from the chain's record.
   const short = JSON.parse(await wallet('tx', done.match(/Payment\s+([0-9a-f]{64})/)[1], '--json'));
   assert.equal(short.bytes, 11_258);
-  assert.deepEqual(short.signatures, { 'ML-DSA-65': true, 'SLH-DSA-SHA2-128s': true, keys: 'first' });
+  assert.deepEqual(short.signatures, { 'ML-DSA-65': true, 'SLH-DSA-SHA2-128s': true, keys: 'first', keysChecked: true });
   // The same with --json: one answer, once it is in.
   const scripted = wallet('send', ben.address, '0.5', '--yes', '--wait', '--json');
   await until(() => queue.size === 1);
@@ -189,9 +189,10 @@ test('overview, send that waits for its block, and tx with both signatures check
   await wallet('send', ben.address, '0.25', '--yes');
   const [later] = queue.pick();
   block();
-  const afterChange = JSON.parse(await wallet('tx', later.id, '--json'));
-  assert.deepEqual(afterChange.signatures, { 'ML-DSA-65': true, 'SLH-DSA-SHA2-128s': true, keys: 'changed' });
-  assert.match(await wallet('tx', later.id), /Public keys\s+kept by the chain since the sender’s key change \(the node’s word\)/);
+  // From 1.2.4 `tx` exits with 2 when the keys came only from the node (after a key change): the JSON is still written.
+  const afterChange = JSON.parse(await wallet('tx', later.id, '--json').catch(error => { assert.equal(error.code, 2); return error.stdout; }));
+  assert.deepEqual(afterChange.signatures, { 'ML-DSA-65': true, 'SLH-DSA-SHA2-128s': true, keys: 'changed', keysChecked: false }); // the node's keys (1.2.4)
+  assert.match(await wallet('tx', later.id).catch(error => { assert.equal(error.code, 2); return error.stdout; }), /Public keys\s+kept by the chain since the sender’s key change \(the node’s word\)/); // exit 2 from 1.2.4
 
   // Read commands as JSON.
   const balance = JSON.parse(await wallet('balance', '--json'));

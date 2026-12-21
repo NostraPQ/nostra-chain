@@ -142,7 +142,7 @@ test('a block can not be too old or too far ahead', () => {
   const chain = newChain({ now: () => now });
   mineMany(chain, 12);
   assert.throws(() => mine(chain, { time: chain.earliestTime(chain.tip) - 1 }), /time/);
-  // From 1.0.2 a block may be at most 3 minutes ahead of this node's clock (CLOCK_AHEAD). One further ahead waits: it is
+  // From 1.1.0 a block may be at most 3 minutes ahead of this node's clock (CLOCK_AHEAD). One further ahead waits: it is
   // tried again later, never marked broken, so nodes with the old 10 minutes and the new 3 can't split for good.
   assert.equal(CLOCK_AHEAD, 180);
   const early = makeBlock(chain, { time: now + 181 });

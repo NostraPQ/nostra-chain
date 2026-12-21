@@ -6,7 +6,7 @@ import { oddsOf, oddsWords, tryWorth, worthWords } from '../odds.js';
 const reward = rewardAt({ reward: MAINNET_REWARD }, 1648); // 89.18378994 N
 const words = (speed, difficulty) => oddsWords(oddsOf({ speed, difficulty, reward }));
 
-// The check numbers of live/plans/pool-c-odds-check.md: every Nostra miner must say the same.
+// The check numbers: every Nostra miner must say the same.
 test('the odds line gives the check numbers, at the plan difficulty and at the live one of 15 Dec', () => {
   assert.equal(reward, 8_918_378_994n);
   const plan = 84_838_252;

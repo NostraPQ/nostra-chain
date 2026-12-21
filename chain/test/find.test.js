@@ -24,7 +24,8 @@ function starter(t) {
   });
   const start = async (port, peers = [], options = {}) => {
     const lines = [];
-    const node = await startNode({ network, folder: join(root, String(port)), port, peers, log: line => lines.push(line), ...QUICK, ...options });
+    // Several public nodes on this one computer: their connections to each other aren't Tor's onion visitors (1.2.4).
+    const node = await startNode({ network, folder: join(root, String(port)), port, peers, log: line => lines.push(line), ...QUICK, onionVisitors: false, ...options });
     const { close } = node;
     node.lines = lines;
     node.close = () => (running.delete(node), close());
@@ -99,7 +100,7 @@ test('nodes that only knew the seed find each other, and stay a network when the
   // Between a and b one connection is enough: whichever dialled second found it was already talking to that node. When
   // both dialled at the very same moment, neither was second. Then both connections may stay, which does no harm, or both
   // may close, and the nodes dial again a little later. So this waits until the network is whole and stays so.
-  // Known in 1.0.0. With 1.0.2 both nodes will keep the same one of the two connections, by one rule.
+  // Known in 1.0.0. From 1.1.0 both nodes keep the same one of the two connections, by one rule.
   const whole = () => talksTo(a) === 3 && talksTo(b) === 3 && dialled(c) === 3 && [3, 4].includes(dialled(a) + dialled(b)); // the seed twice, and a link between the two, or one each
   await lasting(whole);
   assert.deepEqual(reached(c), [at(4304), at(4305), at(4306)]);

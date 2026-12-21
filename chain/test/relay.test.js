@@ -60,6 +60,8 @@ test('after a block, a node offers its waiting payments again, so a node that mi
   mine(a.chain, { miner: ana.address });
   mineMany(a.chain, REWARD_WAIT);
   await until(same(a, b));
+  // From 1.2.4 a node passes its queue on once it has caught up: both have, before the payment that `b` "misses".
+  await until(() => !a.chain.alone && !b.chain.alone);
 
   // Into `a`'s queue without passing it on, as if `b` had dropped it (rate limit, or a short outage).
   a.queue.add(pay(ana, ben));

@@ -71,7 +71,7 @@ test("a slow node with many peers and a miner gets the whole chain, checks each 
   const folder = mkdtempSync(join(import.meta.dirname, '.tmp-'));
   const lines = [];
   const me = person('stalled miner').address;
-  // A public network's rule: mining waits while the node has no other node (and in 1.0.2, while it loads the chain).
+  // A public network's rule: mining waits while the node has no other node (and in 1.1.0, while it loads the chain).
   // A silence limit of 0.9 s (keepalive 300 ms) stands for the 90 s of a real node with a hundred times slower checks.
   const node = await startNode({
     network: { ...network, pauseAlone: true }, folder, port: await freePort(), peers: ports, retry: 100,
