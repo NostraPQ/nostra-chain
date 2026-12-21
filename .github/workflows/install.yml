@@ -28,7 +28,7 @@ on:
         type: string
         default: ''
       tag:
-        description: 'For installer-from-github: the release to install from, like v1.1.0-rc1. Empty: v1.1.0'
+        description: 'For installer-from-github: the release to install from, like v1.2.3. Empty: the newest release'
         type: string
         default: ''
   schedule:
@@ -41,7 +41,7 @@ env:
   WHAT: ${{ inputs.what || 'installer' }}
   NETWORK: ${{ inputs.network || 'mainnet' }}
   VERSION: ${{ inputs.version }}
-  RELEASE: https://github.com/NostraPQ/nostra-chain/releases/download/${{ inputs.tag || 'v1.1.0' }} # for installer-from-github
+  RELEASE: https://github.com/NostraPQ/nostra-chain/releases/${{ inputs.tag && format('download/{0}', inputs.tag) || 'latest/download' }} # for installer-from-github
   NOSTRA_PASSWORD: a throwaway password for this check # the wallet made here is thrown away with the computer
 
 jobs:
