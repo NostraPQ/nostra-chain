@@ -24,6 +24,30 @@ export function randomx() {
   return addon;
 }
 
+// Why this system can't hash RandomX with this release, or null (1.2.4: checked at start-up, not first at
+// the switch). Only loads the addon: hashing would build a 256 MiB cache.
+// `hash`: also hash RandomX's own test vector (a 256 MiB cache, about half a second, kept in one of the addon's two places): a
+// host where the addon loads but can't run (no JIT, for one) is found at start too (1.2.4). A miner asks for it.
+export const TEST_VECTOR = { key: 'test key 000', input: 'This is a test', hash: '639183aae1bf4c9a35884cb46b09cad9175f04efd7684e7262a0ac1c2f0b4e3f' };
+export function randomxProblem({ hash = false } = {}) {
+  try {
+    const rx = randomx();
+    if (!hash) return null;
+    const text = value => new TextEncoder().encode(value);
+    const got = Buffer.from(sized(rx.hash(text(TEST_VECTOR.key), text(TEST_VECTOR.input)))).toString('hex');
+    return got === TEST_VECTOR.hash ? null : `RandomX on this system gives a wrong result for its own test vector (${got.slice(0, 16)}…).`;
+  } catch (error) {
+    return error.message;
+  }
+}
+
+// A RandomX result is 32 bytes. Anything else is refused: an empty or short one would read as a tiny number, and a tiny
+// number passes any target (1.2.4).
+export function sized(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== 32) throw new Error(`RandomX gave ${bytes?.length ?? 'no'} bytes instead of 32.`);
+  return bytes;
+}
+
 // A block's work from the switch on: RandomX of its 117-byte header with the key, read as a 256-bit number (big-endian, as
 // the scrypt hash is), in light mode: 256 MiB a key, about 25 ms a hash with the JIT.
-export const randomxHash = (key, header) => toNumber(randomx().hash(key, header));
+export const randomxHash = (key, header) => toNumber(sized(randomx().hash(key, header)));

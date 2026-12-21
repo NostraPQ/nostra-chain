@@ -33,12 +33,17 @@ const isBridge = item => item.kind === 'bridgeRelease' || item.kind === 'bridgeC
 // True if `a` pays less for each byte than `b`. Miners are paid by fee, but space is what a block runs out of.
 const cheaper = (a, b) => a.fee * BigInt(b.bytes.length) < b.fee * BigInt(a.bytes.length);
 
+// Signed with the keys its account had until a key change of the last STALE_BLOCKS blocks: refused, never a strike (1.2.4).
+const staleKeys = () => Object.assign(new Refused('This payment was signed with keys its account changed a few blocks ago.'), { stale: true });
+
 // `badSignature` lets the node count these against whoever sent them (peers.js).
 function badSignature(cheat) {
   const error = new Refused("This payment doesn't have two valid signatures.", { cheat });
   error.badSignature = true;
   return error;
 }
+
+export const STALE_BLOCKS = 10; // blocks after a key change in which old-key payments are refused without a strike (1.2.4)
 
 export class Queue {
   constructor(chain, { maxSize = MAX_SIZE, fill = DEFAULT_FILL, maxHeld = MAX_HELD } = {}) {
@@ -49,7 +54,8 @@ export class Queue {
     this.room = Math.min(fill, maxBlockSizeOf(chain.network)) - HEADER_SIZE; // bytes for payments in one block
     this.payments = new Map(); // id -> payment
     this.lines = new Map(); // sender -> its payments, in order
-    this.refused = new Set(); // sha256 of the whole bytes, signatures included, of payments with bad signatures
+    this.refused = new Map(); // sha256 of the whole bytes, signatures included, of payments with bad signatures -> { from, generations }
+    this.stale = new Set(); // sha256 of payments refused as signed with keys their account changed a few blocks ago (1.2.4)
     this.onBadSignature = null; // (sender, sha256 of the bytes): called once for each payment refused for its signatures (tries.js)
     this.maxHeld = maxHeld;
     this.held = new Map(); // sender -> Map(counter -> { bytes, at })
@@ -65,18 +71,24 @@ export class Queue {
   // `checked` payments come from our own blocks or queue, so their signatures are already known to be good,
   // as long as the account's keys haven't changed since. Held payments of the same sender that can follow it go
   // in after it (takeFresh() gives them, to pass on).
-  add(bytes, { checked = false } = {}) {
-    if (bytes[0] === RELEASE || bytes[0] === CONTROL) return this.addBridge(bytes);
-    const payment = this.accept(bytes, { checked });
+  // `beforeCheck`: called right before signatures are checked, after every free check passed (the API's budget, 1.2.4).
+  add(bytes, { checked = false, beforeCheck } = {}) {
+    if (bytes[0] === RELEASE || bytes[0] === CONTROL) return this.addBridge(bytes, beforeCheck);
+    const payment = this.accept(bytes, { checked, beforeCheck });
     this.promote(payment.from);
     return payment;
   }
 
   // `checkedWith`: the keys a payment's signatures were already checked with (from our own queue), kept across a refresh.
-  accept(bytes, { checked = false, checkedWith } = {}) {
+  accept(bytes, { checked = false, checkedWith, beforeCheck } = {}) {
     // The whole bytes, not the id: the id leaves out the signatures, so a forgery must not block the real payment.
     const print = createHash('sha256').update(bytes).digest('hex');
-    if (this.refused.has(print)) throw badSignature(false);
+    // Refused before for its signatures, while the account had the keys it has now: the same answer, without checking again.
+    // After a key change it is checked again: it may have been signed with keys this node didn't have yet (1.2.4).
+    const known = this.refused.get(print);
+    if (known && this.chain.account(known.from).keys.length === known.generations) throw badSignature(false);
+    if (known) this.refused.delete(print);
+    if (this.stale.has(print)) throw staleKeys();
     const payment = decodePayment(Uint8Array.from(bytes), this.chain.network);
     if (checked && checkedWith) payment.checkedWith = checkedWith;
     const { id, from, amount, fee, nonce } = payment;
@@ -90,36 +102,57 @@ export class Queue {
     const next = this.nextNonce(from);
     if (nonce !== next) {
       const refused = new Refused(`This payment's counter should be ${next}, not ${nonce}.`);
-      if (nonce > next && !checked) this.hold(payment, print, refused);
+      if (nonce > next && !checked) this.hold(payment, print, refused, beforeCheck);
       throw refused;
     }
     const planned = line.reduce((sum, waiting) => sum + waiting.amount + waiting.fee, 0n);
     if (planned + amount + fee > this.chain.account(from).spendable) throw new Refused("This account doesn't have enough coins it can spend.");
     if (line.length >= MAX_PER_SENDER) {
       const refused = new Refused('This account has too many payments waiting. Try again after the next block.');
-      if (!checked) this.hold(payment, print, refused);
+      if (!checked) this.hold(payment, print, refused, beforeCheck);
       throw refused;
     }
     const worst = this.size >= this.maxSize ? this.cheapest(from) : null;
     if (this.size >= this.maxSize && !(worst && cheaper(worst, payment))) throw new Refused('The queue is full. Try a higher fee.');
-    this.verify(payment, print, checked);
+    this.verify(payment, print, checked, beforeCheck);
     if (worst) this.remove(worst);
     this.payments.set(id, payment);
     this.lines.set(from, [...line, payment]);
     return payment;
   }
 
-  verify(payment, print, checked) {
+  // True if `address` changed keys in one of the last STALE_BLOCKS blocks (1.2.4).
+  recentKeyChange(address) {
+    const history = this.chain.history.get(address) ?? [], since = this.chain.tip.height - STALE_BLOCKS;
+    for (let at = history.length - 1; at >= 0 && history[at].height > since; at--) if (history[at].kind === 'keyChange' && history[at].from === address) return true;
+    return false;
+  }
+
+  verify(payment, print, checked, beforeCheck) {
     const { signer } = keyRules(payment, this.chain.account(payment.from), reason => new Refused(reason));
     const own = carried(payment);
     if (checked && (own || payment.checkedWith === signer)) {
       payment.checkedWith = signer;
       return;
     }
+    beforeCheck?.();
     this.checks++; // signature checks done, for the measurements and tests
     if (!checkSignatures(payment, this.chain.network, signer)) {
-      if (this.refused.size >= MAX_REFUSED) this.refused.delete(this.refused.values().next().value);
-      this.refused.add(print);
+      // Signed with the keys this account had until a key change of the last STALE_BLOCKS blocks: a node that hadn't seen the
+      // key change yet could honestly pass it on, so it is refused without counting against anyone (before
+      // 1.2.4 honest nodes were banned for it). One more check, only in that short window.
+      if (!own && !checked && this.recentKeyChange(payment.from)) { // payments from outside, not the queue's own re-checks
+        const keys = this.chain.account(payment.from).keys;
+        beforeCheck?.(); // a second check: charged again
+        this.checks++;
+        if (keys.length >= 2 && checkSignatures(payment, this.chain.network, keys.at(-2))) {
+          if (this.stale.size >= MAX_REFUSED) this.stale.delete(this.stale.values().next().value);
+          this.stale.add(print); // the same bytes again cost no check
+          throw staleKeys();
+        }
+      }
+      if (this.refused.size >= MAX_REFUSED) this.refused.delete(this.refused.keys().next().value);
+      this.refused.set(print, { from: payment.from, generations: this.chain.account(payment.from).keys.length });
       if (!checked) this.onBadSignature?.(payment.from, print); // not for a waiting payment that a key change made invalid
       // Keys that come with the payment can't change, so a bad signature there is never an honest mistake.
       throw badSignature(Boolean(own));
@@ -130,7 +163,7 @@ export class Queue {
   // Keeps a payment that can't go in yet only because of its place in its sender's line, then refuses it all the
   // same (`refused`, with `held` set): it was not added, and isn't passed on until it is. Its signatures are checked
   // now, so a held payment always cost its sender real keys. Coins are checked when it goes in.
-  hold(payment, print, refused) {
+  hold(payment, print, refused, beforeCheck) {
     const { from, nonce, amount, fee } = payment;
     this.dropStale();
     const account = this.chain.account(from);
@@ -139,7 +172,7 @@ export class Queue {
     if (amount + fee > account.spendable) return;
     const mine = this.held.get(from) ?? new Map();
     if (mine.has(nonce) || mine.size >= HELD_PER_SENDER || this.heldCount >= this.maxHeld) return;
-    this.verify(payment, print, false);
+    this.verify(payment, print, false, beforeCheck); // the API's budget counts held payments too
     mine.set(nonce, { bytes: payment.bytes, at: Date.now() });
     this.held.set(from, mine);
     refused.message += ' It is held for up to 10 minutes, and goes in when the payments before it do.';
@@ -184,11 +217,12 @@ export class Queue {
 
   // Bridge items (bridge.js) have no sender, counter or fee. One waits here only if it is valid on top of the chain
   // and the bridge items already waiting. Its signatures are checked once. At most MAX_BRIDGE wait.
-  addBridge(bytes) {
+  addBridge(bytes, beforeCheck) {
     if (!this.chain.network.bridge) throw new Refused('This network has no bridge.', { cheat: true });
     const item = decodeBridgeItem(Uint8Array.from(bytes), this.chain.network);
     if (this.bridgeItems.has(item.id)) throw new Refused('This bridge item was already sent.');
     if (this.bridgeItems.size >= MAX_BRIDGE) throw new Refused('Too many bridge items are waiting. Try again after the next block.');
+    beforeCheck?.(); // its signatures are checked next
     const { taken, refused } = this.planBridge([...this.bridgeItems.values(), item]);
     if (!taken.includes(item)) {
       const error = refused.get(item) ?? new Refused('This bridge item can\'t go in the next block.');
@@ -291,7 +325,7 @@ export class Queue {
     this.dropStale();
     for (const from of [...this.held.keys()]) this.promote(from);
     // To pass on: payments back from a losing chain, and held ones that went in.
-    return [...this.refreshBridge(bridgeBack), ...returned.filter(payment => this.payments.has(payment.id)), ...this.takeFresh()];
+    return [...this.refreshBridge(bridgeBack), ...returned.filter(payment => this.payments.has(payment.id)), ...this.takeFresh().filter(payment => this.payments.has(payment.id))];
   }
 
   // The best fees per byte that fit in one block, keeping each sender's payments in order.

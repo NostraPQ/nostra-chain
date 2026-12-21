@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-Version 1.2.3 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
+Version 1.2.4 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
 
 ## Mine
 
@@ -59,6 +59,7 @@ The wallet is a file locked with your password. The keys inside never leave this
 | `nostra wallet receive [amount]` | Your address with a QR code. With an amount, the code holds a payment link (`nostra:0x…?amount=1.5`) |
 | `nostra wallet balance` | The balance, what can be spent now, payments waiting and blocks mined |
 | `nostra wallet send <address> <amount>` | Shows the payment, the fee, the total and what's left, and sends only after you say yes. Then it watches until the payment is in a block. The address can be a payment link. `transfer` is the same |
+| `nostra wallet resend <id>` | Sends the same signed payment again, for one the network lost. It can only go in once |
 | `nostra wallet history` | Payments in and out, newest first, each with the start of its id. `--all` for every one the node lists |
 | `nostra wallet tx <id>` | One payment: its status, block and confirmations, who paid whom, the fee, and both signatures checked on this computer. The first characters of the id are enough. `nostra tx <id>` is the same |
 | `nostra wallet restore` | Brings a wallet back from its 24 words. Any case, and the first four letters of each word, are fine. `--name` gives it a name |
@@ -72,9 +73,9 @@ Every key the wallet will ever use comes from the 24 words, so they bring back t
 
 **Several wallets.** The first wallet stays where it always was and is called `main`. Each other wallet is one locked file in the `wallets` folder next to it, named after the wallet. Every command works on the default wallet unless `--wallet <name>` names another. `--file <path>` still takes a wallet file anywhere.
 
-**Sending.** In a terminal, `send` shows where the payment goes, the amount, the fee, the total and what's left, and asks. After a yes it signs, sends, and shows a live line until the payment is in a block, then the block and, on the testnet, a link to the explorer. Ctrl+C only stops the watching: the payment is already with the node. `--no-wait` skips the watching.
+**Sending.** In a terminal, `send` shows where the payment goes, the amount, the fee, the total and what's left, and asks. After a yes it signs, sends, and shows a live line until the payment is in a block, then the block and a link to that network's explorer. Ctrl+C only stops the watching: the payment is already with the node. `--no-wait` skips the watching.
 
-**Scripts.** `--json` gives the answer as JSON on `list`, `overview`, `address`, `receive`, `balance`, `history`, `tx` and `send`. Amounts are text like `"2.5"`, in N. `send --yes` sends without asking and returns the payment's id at once, or with `--wait` once it's in a block. With `--json`, a problem is one line of JSON on the error output, like `{"error":"…"}`, and the exit code is 1. The password can come from `NOSTRA_PASSWORD`.
+**Scripts.** `--json` gives the answer as JSON on `list`, `overview`, `address`, `receive`, `balance`, `history`, `tx` and `send`. Amounts are text like `"2.5"`, in N. `send --yes` sends without asking (from 1.2.4, through a node on another computer, paying the same address the same amount again within about three days also needs `--repeat`) and returns the payment's id at once, or with `--wait` once it's in a block. With `--json`, a problem is one line of JSON on the error output, like `{"error":"…"}`, and the exit code is 1. From 1.2.4 `tx --json` has `verdict`: `valid`, `invalid`, `keys-from-node` (both signatures are valid with keys the node gave after a key change, which aren't checked against the address) or `not-checked`; `tx` exits with 1 for `invalid` or when the node's answer differs from the signed payment, and with 2 for `keys-from-node` or `not-checked` (the node gave no keys). The password can come from `NOSTRA_PASSWORD`.
 
 ```bash
 nostra wallet overview --json
@@ -108,11 +109,11 @@ A public node takes up to 64 nodes connecting in. `--places 200` raises that, an
 nostra node --reward 0x<your address>
 ```
 
-`--reward` makes your node tell the nodes it connects to which address its owner chose for node rewards. It works with `nostra mine` too, and with or without `--public`. On the testnet, the seed node counts how long each announced address has had a node up: the node must be connected, caught up with the chain, and able to hand over any block it is asked for. The time is a total, so a restart doesn't lose it. One home network counts for one address at a time.
+`--reward` makes your node tell the nodes it connects to which address its owner chose for node rewards. It works with `nostra mine` too, and with or without `--public`. On the testnet, the seed node counts how long each announced address has had a node up: the node must be connected, caught up with the chain, and able to hand over any block it is asked for. The time is a total, so a restart doesn't lose it. One home network counts for one address at a time, and from 1.2.4 so do all nodes that come in through Tor together: nobody can tell them apart.
 
 Anyone can see the address and its time, on the explorer and at `GET /api/nodes` of the seed node. Where your node is can't be seen there: the count keeps no IP address. Leave `--reward` out and your node announces nothing. Nodes older than 0.3.4 can't announce an address. On the mainnet the chain pays for blocks and for nothing else: a node that doesn't mine gets no reward from the chain, and `--reward` only announces an address.
 
-A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. Releases also carry checkpoints. For the testnet these are the ids of the blocks at heights 500, 1,000, 1,500, 2,000, 2,300, 3,110 and 3,350. The mainnet's newest is block 5,820, in 1.2.0, and every later release adds a newer one. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
+A new node catches up fast: it asks for 16 blocks ahead of the one it is checking. Releases also carry checkpoints. For the testnet these are the ids of the blocks at heights 500, 1,000, 1,500, 2,000, 2,300, 3,110 and 3,350. The mainnet's newest is block 5,820, in 1.2.0 and every release since. A node refuses any chain that has other blocks there, and never leaves a checkpoint block it has, however much work another chain shows. So nobody can rewrite the chain up to the newest checkpoint, also not for a node that is new or was cut off.
 
 Without the installer, from this folder, the same is `node start.js --mine <address>` and `node wallet.js new`.
 
@@ -278,6 +279,8 @@ Behind a web server, such as Caddy, start the node with `--trust-proxy`: the fau
 | | `--network` | Must be the same as the node's | `mainnet` |
 | | `--fee` | The fee, in N | The lowest for the payment's size |
 | | `--yes` | `send`: don't ask first | off |
+| | `--again` | `send`: sends though an older payment may still go in. It covers `--repeat` too | off |
+| | `--repeat` | `send`: pays the same address the same amount again, on purpose. Asked for when the wallet uses a node on another computer (from 1.2.4). The warning about an older payment that got lost stays on | off |
 | | `--wait`, `--no-wait` | `send`: watch until the payment is in a block, or don't | watches in a terminal |
 | | `--json` | The answer as JSON | off |
 
@@ -375,6 +378,9 @@ From the block that holds a key change, anything signed by the old keys is refus
 | File | What's in it |
 |---|---|
 | `rules.js` | The numbers every node must agree on |
+| `bridge.js`, `bridge-deps.js` | The bridge rule |
+| `randomx.js`, `native/` | RandomX, built from RandomX 1.2.1, for blocks from the switch on |
+| `scrypt.js` | scrypt in JavaScript, for browsers. Blocks below the switch use it |
 | `payment.js`, `address.js` | Payments, key changes, their two signatures, and addresses |
 | `block.js`, `difficulty.js` | Blocks and mining difficulty |
 | `chain.js` | Balances, the keys each account uses, and which chain wins |
@@ -389,10 +395,15 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `work.js` | Mining from a web page |
 | `limits.js` | How often a visitor can ask, without saving who they are |
 | `api.js`, `node.js`, `start.js`, `start-node.js`, `wallet.js`, `wallet-file.js`, `wallet-store.js`, `screen.js`, `watch.js`, `style.js` | The API, the node, the commands and the live screen |
+| `update.js` | `nostra update` |
+| `socks.js` | Veil mode's proxy |
+| `believable.js` | The highest block the terminal wallet believes from a node on another computer |
+| `refused.js`, `bytes.js`, `cli.js`, `measure.js` | The error for a broken rule, bytes, the help texts, and the time a full block takes |
+| `vendor/` | ML-KEM, for the protected links |
 | `stats.js` | Numbers for the explorer: charts, search, account and miner lists |
 | `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, the encrypted key backup that wallet files from before 0.3.1 use, and the QR code, the same as the wallet app's |
 
-Run the tests with `npm test` in the top folder: 385 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
+Run the tests with `npm test` in the top folder: 444 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
 
 ## Versions
 

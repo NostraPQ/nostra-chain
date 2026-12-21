@@ -19,13 +19,15 @@
 //   NOSTRA_ALARM_URL=https://<push service>/<topic>   in the environment, so the topic is in no command and no log
 //   --name seed1      what the push is called. --again 60: a problem that stays is pushed again after this many minutes
 //   --push-test       sends one test push and stops
+import { parseClean } from './style.js';
 import { readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { DEFAULT_NETWORK, NETWORKS } from './rules.js';
 
 // `network`: the name the node must give (status.network). `problems` are lines for people. `details` says of each
 // what kind it is, and whether it is an event (it happened once) or a state (it lasts until it is over).
-export async function check({ url, peers = 1, late = 30, depth = 2, compare, seen = 0, network, now = Math.floor(Date.now() / 1000), get = read }) {
+// `keyChanges`: alarm when one account has made more key changes than this (1.2.4; nodes from 1.2.4 say).
+export async function check({ url, peers = 1, late = 30, depth = 2, compare, seen = 0, network, now = Math.floor(Date.now() / 1000), get = read, keyChanges = 50 }) {
   const details = [];
   const notes = [];
   const add = (kind, text, event = false) => details.push({ kind, text, event });
@@ -40,8 +42,13 @@ export async function check({ url, peers = 1, late = 30, depth = 2, compare, see
     return done(null, seen);
   }
   if (!status.synced) add('behind', "The node hasn't caught up with the network.");
+  if (status.mostKeyChanges > keyChanges) add('keys', `One account has made ${status.mostKeyChanges} key changes. That is unusual: look at it.`);
   if (!(status.peers >= peers)) add('peers', `The node has ${status.peers ?? 'no count of'} other node${status.peers === 1 ? '' : 's'}. It should have ${peers} or more.`);
-  const watch = await get(`${url}/reorgs`).catch(() => null);
+  // Only a 404 means a version without the list. Any other failure (a timeout, a 500) keeps `seen` where it was, so the
+  // chain changes of this window are said at the next check, not skipped (1.2.4).
+  let unanswered = false;
+  const watch = await get(`${url}/reorgs`).catch(error => { if (error?.message !== '404') unanswered = true; return null; });
+  if (unanswered) notes.push("The node didn't answer for its list of chain changes: they are checked next time.");
   // Times in the node's list are from the node's clock, so they are compared with the node's clock, not with ours.
   const clock = watch?.now ?? now;
   // Versions before the chain-change list still show their newest block.
@@ -51,8 +58,9 @@ export async function check({ url, peers = 1, late = 30, depth = 2, compare, see
   const since = watch?.tipSince ?? tip?.time;
   const minutes = since ? Math.floor((clock - since) / 60) : 0;
   if (status.height > 0 && minutes >= late) add('late', `No block for ${minutes} minutes. The last one is block ${tip.height}.`);
-  if (!watch?.tip) notes.push("This node's version has no list of chain changes, so those aren't checked.");
-  else {
+  if (!watch?.tip) {
+    if (!unanswered) notes.push("This node's version has no list of chain changes, so those aren't checked.");
+  } else {
     if (watch.since > seen && seen) notes.push('The node was restarted since the last check.');
     // `>=`: a change in the very second of the last check is said twice sooner than not at all.
     for (const reorg of watch.reorgs.filter(reorg => reorg.time >= seen && reorg.depth >= depth)) {
@@ -75,7 +83,7 @@ export async function check({ url, peers = 1, late = 30, depth = 2, compare, see
       if (Math.abs(status.height - other.height) > 30) add('apart', `This node is at block ${status.height} and ${compare} is at block ${other.height}.`);
     }
   }
-  const result = done(`${status.network}, block ${status.height}, ${status.peers} other node${status.peers === 1 ? '' : 's'}`, watch?.tip ? clock : now);
+  const result = done(`${status.network}, block ${status.height}, ${status.peers} other node${status.peers === 1 ? '' : 's'}`, watch?.tip ? clock : unanswered ? seen : now);
   result.short = `block ${status.height}, ${status.peers} other node${status.peers === 1 ? '' : 's'}`; // without the network's name, for a push
   return result;
 }
@@ -96,7 +104,7 @@ const stamp = time => `${new Date(time * 1000).toISOString().slice(0, 16).replac
 async function read(address) {
   const response = await fetch(address, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`${response.status}`);
-  return response.json();
+  return parseClean(await response.text()); // no control characters from a node into the alarm's lines (1.2.4)
 }
 
 // --- To a phone ------------------------------------------------------------------------------------

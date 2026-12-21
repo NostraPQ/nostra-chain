@@ -41,11 +41,16 @@ export class Work {
     return { header, target: chain.nextTarget(chain.tip, time), key };
   }
 
-  take(bytes) {
+  // `beforeHash`: called right before the header's work is hashed, after the free checks (the API's budget, 1.2.4).
+  take(bytes, { beforeHash } = {}) {
     const header = decodeHeader(bytes);
     if (header.previous !== this.chain.tip.id) throw new Refused('Someone else mined this block first.');
     const body = this.bodies.get(header.payments);
     if (!body) throw new Refused('This work is too old. Ask for new work.');
+    // The header's work first, before the body is copied and read (1.2.4).
+    const tip = this.chain.tip;
+    beforeHash?.();
+    if (this.chain.workHash(bytes, tip.height + 1, tip) > this.chain.nextTarget(tip, header.time)) throw new Refused('This block does not have enough work.');
     return this.chain.add(concat(bytes, body));
   }
 }

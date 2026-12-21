@@ -1,4 +1,4 @@
-// The bridge rule: how every Nostra node checks a release from the reserve. Spec: bridge/SPEC.md §5–§8.
+// The bridge rule: how every Nostra node checks a release from the reserve. Spec: docs/protocol.md, section 8.
 //
 // The bridge's way in: $NOSTRA locked in the vault on Robinhood Chain → N out of the reserve, 2 $NOSTRA = 1 N. The way
 // back runs outside this rule (vault v2's bridge-outs): there is no form, state or function for it here.
@@ -39,7 +39,7 @@ export const ENTRY = 40; // to 32 | amount 8
 export const RELEASE_HEAD = 16; // version 1 | first 8 | epoch 4 | count 2 | signers 1
 export const CONTROL_HEAD = 15; // version 1 | action 1 | sequence 4 | voidFrom 8 | signers 1
 
-// The numbers of bridge/SPEC.md §3. A network's `bridge` section may change any of them (the tests do).
+// The bridge's numbers. A network's `bridge` section may change any of them (the tests do).
 export const DEFAULTS = Object.freeze({
   threshold: 5,
   pause: 2,
@@ -231,7 +231,7 @@ export function startBlock(state, height, bridge) {
   return { state: freeze({ ...state, credited, claimed, pendingAmount, pending, recent, batches: 0 }), credits };
 }
 
-// The checks that cost nothing, in the order of SPEC §6, then the signatures (`verify`, so tests can count them).
+// The checks that cost nothing, in this order, then the signatures (`verify`, so tests can count them).
 export function applyRelease(state, item, height, network, { verify = signaturesValid } = {}) {
   const { bridge } = network;
   if (height < bridge.from) throw cheat('The bridge is not on yet at this height.');

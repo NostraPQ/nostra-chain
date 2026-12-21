@@ -34,9 +34,21 @@ class Problem extends Error {
   }
 }
 
+const SIGNATURES_A_SECOND = 40, WORK_A_SECOND = 10; // across all visitors (1.2.4): about 40% of one core at most
+
 export async function startApi(node, port, site, { trustProxy = false } = {}) {
   const { chain, queue, peers, submit, faucet, paused = () => false } = node;
   const limits = new Limits();
+  // Across all visitors (1.2.4): the routes that make this node check signatures or hash a header on
+  // its one thread. Per-visitor limits alone let about 85 addresses fill it. Past the budget: 503, try again in a moment.
+  const budget = new Limits();
+  // Charged only right before a signature check or a hash, after every free check (before, junk filled it).
+  // Past the budget each visitor still has one such request every 10 s of its own, so a crowd can't lock everyone out.
+  const busy = (name, most, request) => () => {
+    if (budget.take(name, most, 1000)) return;
+    if (budget.take(`${name} ${visitor(request, trustProxy)}`, 1, 10_000)) return;
+    throw new Problem(503, 'The node is busy. Try again in a moment.');
+  };
   const work = new Work({ chain, queue, paused });
   const stats = new Stats(chain);
   // Blocks this address mined on the best chain, and what they paid it (reward and fees).
@@ -119,6 +131,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       genesis: chain.best[0].id, // every node on the same network shows the same one
       height: chain.tip.height,
       tip: chain.tip.id,
+      mostKeyChanges: chain.mostKeyChanges, // the most key changes one account made (1.2.4: for the alarm)
       difficulty: String(workOf(chain.nextTarget(chain.tip))),
       peers: peers.count,
       // From 1.2.2: the connected nodes by the version each one announced (its "about" message), for checks before a switch.
@@ -165,12 +178,12 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       unit: '0.00000001 N',
       blockSize: `${maxBlockSizeOf(chain.network) / 1_000_000} MB`,
       settled: settledAt(chain.network), // confirmations after which an app may call a payment settled: the usual number, and for large amounts
-      ...(reserveOf(chain.network) && { reserve: `${(reserveOf(chain.network) / COIN).toLocaleString('en-GB')} coins set aside at the first block, with no address and no keys. ${chain.network.bridge ? `Only the bridge rule pays out of it, from block ${chain.network.bridge.from.toLocaleString('en-GB')}` : 'No rule pays out of it yet'}` }),
+      ...(reserveOf(chain.network) && { reserve: `${(reserveOf(chain.network) / COIN).toLocaleString('en-GB')} coins set aside at the first block, with no address and no keys. ${chain.network.bridge ? `Only the bridge rule issues from it, from block ${chain.network.bridge.from.toLocaleString('en-GB')}` : 'No rule pays out of it yet'}` }),
       features: FEATURES,
       version,
     }),
     // Every coin there is: what miners have been paid up to this block, and the reserve the network set aside at its
-    // first block (rules.js). Only the bridge rule pays out of the reserve (bridge.js); without one, `claimed` is 0 and
+    // first block (rules.js). Only the bridge rule issues from the reserve (bridge.js); without one, `claimed` is 0 and
     // `left` is all of it.
     // `burned` is the part of the block rewards that was paid to nobody, so it is in none of the other numbers.
     'GET supply': () => {
@@ -225,7 +238,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       return { ...blockView(entry), ...stats.header(entry), work: String(entry.work), payments: entry.payments.map(paymentView) }; // `work`: all the chain's work up to this block (checkpoint.js)
     },
     'GET stats': () => ({ height: chain.tip.height, time: chain.tip.time, waiting: queue.size, ...stats.summary() }),
-    // The span after the path (/api/charts/week) or, from 1.2.3, as ?span=week (Season 1 report, 19 Dec: it was ignored).
+    // The span after the path (/api/charts/week) or, from 1.2.3, as ?span=week (before, it was ignored).
     'GET charts': (key, query) => {
       const span = key ?? query.get('span') ?? 'day';
       if (!['day', 'week', 'all'].includes(span)) throw new Problem(404, 'Choose day, week or all.');
@@ -303,7 +316,8 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
     'POST payments': async (key, query, request) => {
       needsJson(request);
       slowDown('pay', request, MAX_SENT);
-      return { id: submit(await readHex(request, 'payment', 'payment')).id };
+      const bytes = await readHex(request, 'payment', 'payment');
+      return { id: submit(bytes, undefined, { beforeCheck: busy('signatures', SIGNATURES_A_SECOND, request) }).id };
     },
     // A release batch or a pause or resume, signed by the bridge's signers (bridge.js). Anyone may send one.
     'POST bridge': async (key, query, request) => {
@@ -311,7 +325,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       slowDown('pay', request, MAX_SENT);
       const bytes = await readHex(request, 'item', 'bridge item');
       if (bytes[0] !== 5 && bytes[0] !== 6) throw new Problem(400, 'This is not a bridge item. Send payments to /api/payments.');
-      return { id: submit(bytes).id };
+      return { id: submit(bytes, undefined, { beforeCheck: busy('signatures', SIGNATURES_A_SECOND, request) }).id };
     },
     // A key change: new keys for the same address, signed by both current keys.
     'POST keys': async (key, query, request) => {
@@ -319,7 +333,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       slowDown('pay', request, MAX_SENT);
       const bytes = await readHex(request, 'change', 'key change');
       if (bytes[0] !== 3 && bytes[0] !== 4) throw new Problem(400, 'This is not a key change. Send payments to /api/payments.');
-      const { id, generation } = submit(bytes);
+      const { id, generation } = submit(bytes, undefined, { beforeCheck: busy('signatures', SIGNATURES_A_SECOND, request) });
       return { id, generation: generation + 1 };
     },
     'GET work': (key, query, request) => {
@@ -338,7 +352,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
         if (error instanceof Problem) throw error;
         throw new Problem(400, 'Send JSON like { "header": "..." }, with the mined header as lowercase hex.');
       }
-      const { height, id } = work.take(header);
+      const { height, id } = work.take(header, { beforeHash: busy('work', WORK_A_SECOND, request) });
       return { height, id };
     },
     'POST faucet': async (key, query, request) => {
@@ -363,7 +377,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
     let code = 200;
     let answer;
     try {
-      // Season 1 report B3 (1.2.3): a website whose name is made to point at 127.0.0.1 (DNS rebinding) is the same origin as
+      // From 1.2.3: a website whose name is made to point at 127.0.0.1 (DNS rebinding) is the same origin as
       // this API to the browser, and could read it. Such a request still names that website in its Host, so only this
       // computer's names (and the --site's) are answered. Behind a web server (--trust-proxy) the API is public anyway.
       if (!trustProxy && !hostAllowed(request.headers.host, site)) throw new Problem(421, "This node's API answers only to localhost, 127.0.0.1 or [::1]. Behind a web server, start the node with --trust-proxy.");

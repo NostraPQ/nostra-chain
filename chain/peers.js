@@ -13,7 +13,7 @@
 // passes on an address it has itself dialled and found a node of this blockchain at.
 import { randomBytes, randomInt } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { connect, createServer, isIPv4 } from 'node:net';
+import { connect, createServer, isIP, isIPv4 } from 'node:net';
 import { socksConnect } from './socks.js';
 import { setImmediate as breathe } from 'node:timers/promises';
 import { decodeAddress, encodeAddress } from './address.js';
@@ -66,14 +66,19 @@ const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
 const BREATH_MS = 40; // the longest the node works through messages before the API and the screen get a turn (1.2.2)
 const PAYMENT_RATE = 20; // payments a second one node may send us, on average
 const PAYMENT_BURST = 200; // ... and at once, enough for a whole queue after hello
-const MAX_STRIKES = 5; // payments with bad signatures before a node is banned
+const MAX_STRIKES = 5; // payments with bad signatures before a node is banned ...
+const STRIKE_HOURS = 1; // ... within this many hours (1.2.4: before, strikes never ran out)
+const UNSTRUCK_PER_HOUR = 20, COOL_MINUTES = 10, OTHER_TIP_CHECKS = 20; // 1.2.4: see `unstruck`
+const FAILED_CHECKS = 20, FAILED_MINUTES = 10; // 1.2.4: see `failedAt`
+const ONION_SETTLED = 10 * 60_000; // an onion visitor that proved its node key and stayed this long isn't pushed out by a newcomer (1.2.4)
+const HANDSHAKE_GRACE = 15_000; // a newcomer may push out a connection that hasn't finished its greeting after this long (1.2.4)
 const ALONE_AFTER = 2 * 60_000; // with no other node for this long, a node no longer counts as caught up
 const CATCH_UP = 10 * 60_000; // ... until it has caught up with the nodes it finds again, or this long after
 const MAX_SHARED = 32; // node addresses in one message
 const MAX_ADDRESS = 45; // characters of one address
 const MAX_KNOWN = 1000; // node addresses a node remembers
 const MAX_TAKEN = 256; // ... and how many it takes from one node in an hour
-// Season 1 report B1 (1.2.3): a node that connects again and again got the whole waiting list each time. Now a public node
+// Before 1.2.3 a node that connects again and again got the whole waiting list each time. Now a public node
 // takes at most NEW_PER_MINUTE new connections a minute from one home (the onion service's visitors, which all come from this
 // computer, share ONION_NEW_PER_MINUTE), a fresh node first gets at most WELCOME_BYTES of waiting payments and the rest once it
 // has stayed WELCOME_REST_MS, and the miner hears of new nodes at most once every PEERS_CHANGED_MS.
@@ -102,7 +107,7 @@ const LIMITS = {
 // a node whose hello shows a level that has it, so an older node never gets a type it would ban for.
 // Level 2 and up: the node knows the messages for protected links and for passing on where nodes are. The level is
 // the low 6 bits of its byte. The top bit says "but I don't set up protected links" (a node with them turned off).
-// Level 3 and up (1.0.2): the bit 0x40 says "I dialled this connection once, to try an address from my book" (`ONCE`),
+// Level 3 and up (1.1.0): the bit 0x40 says "I dialled this connection once, to try an address from my book" (`ONCE`),
 // and the node takes bridge items in `payment` messages (`BRIDGE_LEVEL`).
 // It isn't part of who a node is: it is cleared before greetings are compared.
 const MARK = Buffer.from('NST');
@@ -113,7 +118,7 @@ const MARKS_ONCE = 3;
 const LEVEL_BITS = 0x3f;
 const ONCE = 0x40;
 const NO_LINKS = 0x80;
-// From level 3 (1.0.2) a node knows bridge items (bridge.js). An older one would take one for a payment message that is
+// From level 3 (1.1.0) a node knows bridge items (bridge.js). An older one would take one for a payment message that is
 // too big, and ban the node that sent it, so it is never sent one.
 const BRIDGE_LEVEL = 3;
 const takes = (peer, bytes) => (bytes[0] !== RELEASE && bytes[0] !== CONTROL) || peer.level >= BRIDGE_LEVEL;
@@ -184,7 +189,7 @@ async function* readMessages(socket, limits = LIMITS) {
         filled += count;
         if (filled < head.length) continue;
         const length = head.readUInt32BE(1);
-        if (!(length <= limits[head[0]])) throw cheat('A message was too big or had an unknown type.');
+        if (!(length <= (typeof limits === 'function' ? limits(head[0]) : limits[head[0]]))) throw cheat('A message was too big or had an unknown type.');
         body = Buffer.alloc(length);
         filled = 0;
       }
@@ -214,8 +219,8 @@ const plain = address => (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(address) ? address
 // `find`: look for more nodes than the ones given in `peers`, and tell nodes that ask where nodes are. Then the node
 // keeps up to `outbound` nodes it dialled itself, and remembers where it found nodes in `file` for its next start.
 export class Peers {
-  constructor({ chain, queue, submit, port, peers = [], log = () => {}, planned = MAX_PLANNED, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, proxy = null, maxPerHome = open ? 8 : maxInbound, onionPlaces = open ? 32 : maxInbound, newPerMinute = open ? NEW_PER_MINUTE : Infinity, onionNewPerMinute = open ? ONION_NEW_PER_MINUTE : Infinity, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false, links = LINKS, key, find = false, outbound = OUTBOUND, findEvery = 5000, askEvery = 10 * 60_000, shareEvery = 60_000, retryKnown = 10 * 60_000, selfWait = 10 * 60_000, file }) {
-    Object.assign(this, { chain, queue, submit, port, log, planned, retry, keepalive, patience, batch, maxInbound, open, proxy, maxPerHome, onionPlaces, newPerMinute, onionNewPerMinute, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal, links, find, outbound, findEvery, askEvery, shareEvery, retryKnown, selfWait, file });
+  constructor({ chain, queue, submit, port, peers = [], log = () => {}, planned = MAX_PLANNED, retry = 5000, keepalive = 30_000, patience = 30_000, batch = MAX_HEADERS, maxInbound = 64, open = false, proxy = null, maxPerHome = open ? 8 : maxInbound, onionPlaces = open ? 32 : maxInbound, newPerMinute = open ? NEW_PER_MINUTE : Infinity, onionVisitors = open, onionNewPerMinute = open ? ONION_NEW_PER_MINUTE : Infinity, ban = BAN, banLoopback = false, reserve = [], grace = 60_000, idle = 15 * 60_000, paymentRate = PAYMENT_RATE, aloneAfter = ALONE_AFTER, catchUp = CATCH_UP, onPeers = () => {}, about = {}, checkEvery = 0, oneLocal = false, links = LINKS, key, find = false, outbound = OUTBOUND, findEvery = 5000, askEvery = 10 * 60_000, shareEvery = 60_000, retryKnown = 10 * 60_000, selfWait = 10 * 60_000, file }) {
+    Object.assign(this, { chain, queue, submit, port, log, planned, retry, keepalive, patience, batch, maxInbound, open, proxy, maxPerHome, onionPlaces, newPerMinute, onionVisitors, onionNewPerMinute, ban, banLoopback, grace, idle, paymentRate, aloneAfter, catchUp, onPeers, checkEvery, oneLocal, links, find, outbound, findEvery, askEvery, shareEvery, retryKnown, selfWait, file });
     if (!MODES.includes(links)) throw new Error(`Protected links can be ${MODES.join(', ')}.`);
     if (links === 'off' && [...peers].some(to => readPeer(String(to)).key)) throw new Error('A node key after --peer needs protected links, and they are turned off.');
     if (proxy && open) throw new Error('A node that connects through a proxy cannot accept other nodes: --public and --proxy do not go together.');
@@ -232,6 +237,10 @@ export class Peers {
     // home -> when the ban ends. Nodes on this computer aren't banned unless asked, so tests and local setups recover.
     this.bans = new Map();
     this.strikes = new Map(); // home -> payments with bad signatures it sent, and far branches it showed again
+    this.unstruckTimes = new Map(); // home -> when it sent payments refused without a strike
+    this.cooling = new Map(); // home -> until when its new connections are refused (no ban)
+    this.failed = new Map(); // home (all of Tor: 'onion') -> when checks of its payments failed while it was on another tip (1.2.4)
+    this.otherTip = { tokens: OTHER_TIP_CHECKS, filled: Date.now() };
     this.far = new Map(); // "home first-block-id" -> until when: branches a node showed that split too far back
     this.self = Buffer.concat([MARK, Buffer.from([LEVEL | (links === 'off' ? NO_LINKS : 0)]), randomBytes(4)]);
     this.about = encodeAbout({ ...about, open });
@@ -250,7 +259,7 @@ export class Peers {
     this.book = new Map();
     this.lastBreath = performance.now(); // the last time the message loops let the rest of the node run (talk)
     // Addresses and dial targets that answered with this node's own greeting, and until when they wait. The greeting
-    // proves nothing, so it is never final (report I5): long enough that a node listed among its own seeds doesn't keep
+    // proves nothing, so it is never final: long enough that a node listed among its own seeds doesn't keep
     // dialling itself, short enough that whoever answers a dial can't cut a node off from it until a restart.
     this.own = new Map(); // book address -> until when it stays out of the book
     this.selfUntil = new Map(); // dial target -> no dial before then
@@ -265,6 +274,14 @@ export class Peers {
   // word alone doesn't count, so nobody can make this node look behind. Not a rule: only for `behind` and the status.
   // The newest block any node has shown this node so far (its header, checked), at least our own tip (1.2.2). Headers come
   // 500 at a time, so its height is not the network's: networkHeight() projects it to now.
+  // True while this node shouldn't pass payments on: it is catching up (`alone`), or a header it checked itself proves the
+  // network is ahead (1.2.4: `alone` ends after `catchUp` even in the middle of a slow first download).
+  // Checked headers carry real work, so a node that only claims more can't switch the relay off.
+  get holding() {
+    if (this.chain.alone) return true;
+    return this.newestKnown.work > this.chain.tip.work + SLACK * workOf(this.chain.nextTarget(this.chain.tip));
+  }
+
   get newestKnown() {
     let newest = this.chain.tip;
     for (const peer of this.connections) {
@@ -293,14 +310,36 @@ export class Peers {
   async start() {
     this.server = createServer(socket => {
       const from = home(plain(socket.remoteAddress ?? ''));
-      const reserved = this.reserve.has(from);
-      const inbound = [...this.connections].filter(peer => !peer.dialled);
-      if (this.banned(from)) return socket.destroy();
+      const reserved = this.reserve.has(from), loop = LOOPBACK.test(plain(socket.remoteAddress ?? ''));
+      let inbound = [...this.connections].filter(peer => !peer.dialled);
+      if (this.banned(from) || (!reserved && (this.cooling.get(from) ?? 0) > Date.now())) return socket.destroy();
+      // The rate first, so a refused newcomer pushes nobody out (1.2.4).
+      if (!reserved && !this.arrive(from, loop ? this.onionNewPerMinute : this.newPerMinute)) return socket.destroy();
       // One visitor can't take every place. From 1.2.2 the visitors from this computer, which are the onion service's (Tor hands
       // every onion visitor over from 127.0.0.1), share their own cap, `onionPlaces`, not the 8 of one address.
-      const cap = LOOPBACK.test(plain(socket.remoteAddress ?? '')) ? this.onionPlaces : this.maxPerHome;
-      if (!reserved && inbound.filter(peer => peer.from === from).length >= cap) return socket.destroy();
-      if (!reserved && !this.arrive(from, LOOPBACK.test(plain(socket.remoteAddress ?? '')) ? this.onionNewPerMinute : this.newPerMinute)) return socket.destroy();
+      const cap = loop ? this.onionPlaces : this.maxPerHome;
+      const same = inbound.filter(peer => peer.from === from);
+      if (!reserved && same.length >= cap) {
+        // All of Tor arrives from here, so before 1.2.4 one person could hold every onion place and keep new
+        // Veil-mode nodes out. Now a new onion visitor can push out one that isn't settled: settled ones finished their
+        // greeting, proved a node key and stayed ONION_SETTLED. Picked at random (the one useful longest ago was, most
+        // often, an honest node). Other addresses keep their hard cap.
+        // Only one past the usual rules (unfinished after HANDSHAKE_GRACE, or nothing useful for `grace`), at random among the
+        // newest half of those: someone who keeps opening connections mostly pushes out his own.
+        // At most half the onion places are kept as settled, the longest-connected (otherwise idle
+        // connections that only proved a key could hold every place for good).
+        const now = Date.now(), longLived = same.filter(peer => peer.ready && peer.node !== undefined && now - peer.opened > ONION_SETTLED)
+          .sort((a, b) => a.opened - b.opened).slice(0, Math.floor(cap / 2));
+        const settled = peer => longLived.includes(peer);
+        const due = peer => (!peer.ready && now - peer.opened > HANDSHAKE_GRACE) || now - peer.useful > this.grace;
+        const open = same[0]?.onion ? same.filter(peer => !peer.reserved && !settled(peer) && due(peer)).sort((a, b) => b.opened - a.opened) : [];
+        const newest = open.slice(0, Math.ceil(open.length / 2));
+        const victim = newest.length ? newest[randomInt(newest.length)] : null;
+        if (!victim) return socket.destroy();
+        victim.socket.destroy();
+        this.connections.delete(victim);
+        inbound = inbound.filter(peer => peer !== victim); // the general check below counts without it
+      }
       if (inbound.length >= this.maxInbound) {
         const victim = this.leastUseful(inbound, reserved);
         if (victim) {
@@ -320,6 +359,19 @@ export class Peers {
     ];
     if (this.checkEvery) this.timers.push(setInterval(() => this.spotCheck(), Math.min(1000, this.checkEvery / 10)));
     if (this.find) this.timers.push(setInterval(() => this.findMore(), this.findEvery), setInterval(() => this.askAround(), this.askEvery), setInterval(() => this.save(), 10 * 60_000));
+  }
+
+  // The largest message `peer` may send now (1.2.4): before its hello only a hello, while setting up a link
+  // only the link's offer or answer, before its identity only that; the full limits once it is ready. Before, a message
+  // header alone made the node set aside up to a block's size for a connection that had sent nothing else.
+  // A type that has no place yet may still be small (SMALL bytes), so it is refused with the reason, not only its size.
+  limitFor(peer, type) {
+    const SMALL = 64;
+    if (peer.ready) return this.limits[type];
+    if (peer.tail === undefined) return type === TYPES.hello ? 72 : SMALL;
+    if (peer.linking) return type === TYPES.linkOffer || type === TYPES.linkAnswer ? this.limits[type] : SMALL;
+    if (peer.link) return type === TYPES.sealed ? 1 + IDENTITY_SIZE + TAG_SIZE + 64 : SMALL;
+    return this.limits[type];
   }
 
   // True if `from` may open one more connection now: at most `perMinute` in any minute (1.2.3).
@@ -356,7 +408,9 @@ export class Peers {
       this.redials.add(timer);
     };
     // Nodes on this computer are never sent through the proxy: nothing leaves the machine, and local tests keep working.
-    if (!this.proxy || LOOPBACK.test(host) || host === 'localhost') {
+    // Only a real loopback address or `localhost`: a name like 127.example.com or 127.<...>.onion goes through the proxy
+    // (1.2.4: before, it was looked up and dialled directly, past Tor).
+    if (!this.proxy || (isIP(host) && LOOPBACK.test(host)) || host.toLowerCase() === 'localhost') {
       const socket = connect(port, host);
       socket.on('close', () => later(socket.remoteAddress));
       this.talk(socket, to, undefined, false, once);
@@ -378,15 +432,24 @@ export class Peers {
 
   // The incoming node to push out for a newcomer: never a reserved one, and only one that sent nothing useful for
   // `grace` (a reserved newcomer doesn't wait for that).
+  // 1.2.4: a connection that never finished its greeting is closed after `patience` (30 s), before it could
+  // reach `grace` (60 s), so it was never pushed out: connections that only ever opened could keep every place. Now one that
+  // hasn't finished after HANDSHAKE_GRACE can be pushed out too, and those go first.
   leastUseful(inbound, forReserved) {
     const now = Date.now();
-    const candidates = inbound.filter(peer => !peer.reserved && (forReserved || now - peer.useful > this.grace));
-    return candidates.reduce((worst, peer) => (!worst || peer.useful < worst.useful ? peer : worst), null);
+    const unfinished = peer => !peer.ready && now - peer.opened > HANDSHAKE_GRACE;
+    const candidates = inbound.filter(peer => !peer.reserved && (forReserved || unfinished(peer) || now - peer.useful > this.grace));
+    const worse = (a, b) => (unfinished(a) !== unfinished(b) ? unfinished(a) : a.useful < b.useful);
+    return candidates.reduce((worst, peer) => (!worst || worse(peer, worst) ? peer : worst), null);
   }
 
   async talk(socket, dialled, from, reserved = false, once = false) {
     const now = Date.now();
-    const peer = { socket, dialled, from, reserved, once, ready: false, work: 0n, sync: null, asked: 0, heard: now, useful: now, tokens: PAYMENT_BURST, filled: now };
+    const peer = { socket, dialled, from, reserved, once, ready: false, work: 0n, sync: null, asked: 0, heard: now, useful: now, opened: now, tokens: PAYMENT_BURST, filled: now };
+    // On a public node every connection from this computer is an onion visitor (Tor hands them over from 127.0.0.1): nobody
+    // knows where it is, so it is never treated as local, can't name an address of its own, and all of them count as one
+    // home in the node count (1.2.4). `onionVisitors: false` is for several public nodes on one computer (tests).
+    peer.onion = dialled === undefined && this.onionVisitors && LOOPBACK.test(plain(socket.remoteAddress ?? ''));
     if (dialled !== undefined) peer.pin = readPeer(String(dialled)).key;
     this.connections.add(peer);
     socket.on('error', () => {}); // a lost connection is normal. 'close' always follows.
@@ -404,7 +467,7 @@ export class Peers {
     peer.said = concat(fromHex(this.chain.best[0].id), fromNumber(this.chain.tip.work, 32), self);
     this.send(peer, TYPES.hello, peer.said);
     try {
-      for await (const { type, body } of readMessages(socket, this.limits)) {
+      for await (const { type, body } of readMessages(socket, kind => this.limitFor(peer, kind))) {
         peer.heard = Date.now();
         // While this node works through a message (checking a batch of headers takes a while on a slow computer), it
         // reads nothing more from that node: the wait is ours, so the node doesn't count as silent meanwhile.
@@ -497,12 +560,22 @@ export class Peers {
     this.aloneSince = null;
     if (!this.chain.alone) return;
     this.rejoined ??= now;
-    const caughtUp = ready.every(peer => !peer.sync && peer.work <= this.chain.tip.work);
+    // 1.2.4: before, any one ready node that claimed no more work than ours ended
+    // this at once, also a node that connected to us first while the seeds hadn't answered yet, so a restarting node on a
+    // side branch kept it under the reorganisation limit. Now one of the nodes this node was told to dial (a seed, --peer)
+    // must be here and caught up too; nodes on branches refused as too far back don't count. Without such a node, after
+    // `catchUp` as before.
+    const told = ready.filter(peer => peer.dialled !== undefined && !peer.once);
+    const caughtUp = (!this.dials.size || told.some(peer => !peer.far)) && ready.every(peer => peer.far || (!peer.sync && peer.work <= this.chain.tip.work));
+    // The fallback after `catchUp` stays unconditional: a node that only claims more work and never delivers must not hold this
+    // node (and its miner) "not caught up" for ever (see the tests in synced.test.js and peers.test.js).
     if (caughtUp || now - this.rejoined >= this.catchUp) {
       this.chain.alone = false;
       this.rejoined = null;
       for (const peer of ready) peer.far = false;
       this.log('Caught up with the other nodes again.');
+      // What waited while this node caught up goes out now, once (1.2.4: while `alone` nothing is passed on).
+      if (!this.holding) for (const payment of this.queue.pick()) this.sharePayment(payment);
       this.onPeers(); // a miner that waited for the chain starts now (node.js)
     }
   }
@@ -519,14 +592,75 @@ export class Peers {
 
   // A node that keeps sending payments with bad signatures is banned, even when it could be an honest mistake.
   strike(peer, reason = 'It kept sending payments with bad signatures.') {
+    // Onion visitors all come from this computer: each is counted alone, so one can't use up another's strikes
+    // (1.2.4). They are never banned, only disconnected, as before.
+    // From 1.2.4 an onion visitor's strikes stay on its connection, and every strike counts for an hour.
+    const now = Date.now(), fresh = list => (list ?? []).filter(at => now - at < STRIKE_HOURS * 60 * 60_000);
+    if (peer.onion) {
+      peer.strikes = [...fresh(peer.strikes), now];
+      if (peer.strikes.length >= MAX_STRIKES) throw cheat(reason);
+      return;
+    }
     const from = homeOf(peer);
-    const count = (this.strikes.get(from) ?? 0) + 1;
+    const times = [...fresh(this.strikes.get(from)), now];
+    this.strikes.delete(from);
     if (this.strikes.size >= MAX_BANS) this.strikes.delete(this.strikes.keys().next().value);
-    this.strikes.set(from, count);
-    if (count >= MAX_STRIKES) {
+    this.strikes.set(from, times);
+    if (times.length >= MAX_STRIKES) {
       this.strikes.delete(from);
       throw cheat(reason);
     }
+  }
+
+  // What no honest node does, but isn't clearly cheating either: a bad signature from a node behind our tip, old keys (of the last
+  // few blocks) from a node at our tip, blocks it showed and then didn't have. At most UNSTRUCK_PER_HOUR from one home in an hour,
+  // counted across its connections; past it the node is let go and its home's new connections are refused for COOL_MINUTES, with
+  // no ban. An onion visitor is counted on its own connection (all of Tor shares one address). What an honest node on another
+  // tip can do is never counted here: see `failedAt`.
+  unstruck(peer, reason) {
+    const now = Date.now(), recent = list => (list ?? []).filter(at => now - at < 60 * 60_000);
+    if (peer.onion) {
+      peer.unstruckTimes = [...recent(peer.unstruckTimes), now];
+      if (peer.unstruckTimes.length > UNSTRUCK_PER_HOUR) throw turnAway(peer, reason);
+      return;
+    }
+    const from = homeOf(peer), times = [...recent(this.unstruckTimes.get(from)), now];
+    this.unstruckTimes.delete(from);
+    if (this.unstruckTimes.size >= MAX_BANS) this.unstruckTimes.delete(this.unstruckTimes.keys().next().value);
+    this.unstruckTimes.set(from, times);
+    if (times.length > UNSTRUCK_PER_HOUR) {
+      this.unstruckTimes.delete(from);
+      if (this.cooling.size >= MAX_BANS) this.cooling.delete(this.cooling.keys().next().value);
+      this.cooling.set(from, now + COOL_MINUTES * 60_000);
+      throw turnAway(peer, reason);
+    }
+  }
+
+  // A node on another tip than ours honestly passes on payments that fail here: it has a key change we don't have yet, or lacks one
+  // we have. Someone can send it such payments to pass on, so it is never struck, let go or refused for them. But a check that
+  // fails costs this node time, so one home gets FAILED_CHECKS of them in FAILED_MINUTES. Past that its payments are left
+  // unchecked while it is on another tip; at our tip they count as always. Lying about its tip gains a node nothing: ahead or
+  // behind, it has the same few. Returns those of the last minutes.
+  failedAt(peer) {
+    const now = Date.now(), from = peer.onion ? 'onion' : homeOf(peer);
+    const times = (this.failed.get(from) ?? []).filter(at => now - at < FAILED_MINUTES * 60_000);
+    return { from, times, full: times.length >= FAILED_CHECKS };
+  }
+  noteFailed(peer) {
+    const { from, times } = this.failedAt(peer);
+    this.failed.delete(from);
+    if (this.failed.size >= MAX_BANS) this.failed.delete(this.failed.keys().next().value);
+    this.failed.set(from, [...times, Date.now()]);
+  }
+
+  // The budget for checking payments from nodes on another tip: OTHER_TIP_CHECKS a second, across all nodes.
+  otherTipBudget() {
+    const now = Date.now(), bucket = this.otherTip;
+    bucket.tokens = Math.min(OTHER_TIP_CHECKS, bucket.tokens + ((now - bucket.filled) / 1000) * OTHER_TIP_CHECKS);
+    bucket.filled = now;
+    if (bucket.tokens < 1) return false;
+    bucket.tokens--;
+    return true;
   }
 
   now() { return Date.now(); }
@@ -599,17 +733,38 @@ export class Peers {
         size(body, 0);
         return this.shareNodes(peer);
       case TYPES.nodes: return this.takeNodes(peer, body);
-      case TYPES.payment:
+      case TYPES.payment: {
         if (!this.takeToken(peer)) return undefined;
+        const elsewhere = peer.work !== this.chain.tip.work; // it is on another tip than this node
+        let charged = false;
+        // From a node on another tip a payment's signatures can fail honestly, so such payments are never struck. Their
+        // checks share one budget across all nodes, OTHER_TIP_CHECKS a second; past it they are dropped unchecked, which an
+        // honest node's payment survives (other nodes pass it on too). Without it, nodes that claimed another work could keep a
+        // node checking signatures without end. Charged right before a check, after the free ones, so junk can't use it up.
         try {
-          this.submit(body, peer);
+          this.submit(body, peer, !elsewhere ? {} : { beforeCheck: () => {
+            if (this.failedAt(peer).full || !this.otherTipBudget()) throw new Refused('Too many payments to check at the moment.');
+            charged = true;
+          } });
           peer.useful = Date.now();
         } catch (error) {
           if (!(error instanceof Refused) || error.cheat) throw error;
-          if (error.badSignature) this.strike(peer);
+          // 1.2.4: a short-form payment's signatures are checked with the keys THIS node's chain has. A node
+          // on another tip passes one on honestly (more work: a key change we don't have yet; less: one it lacks). So a bad
+          // signature is a strike only when it claims exactly our tip's work. From a node behind us it is no honest mistake either
+          // (old keys of the last few blocks are told apart: queue.js STALE_BLOCKS), so a node that keeps sending such payments is
+          // let go, not banned. From one ahead of us it can be. Payments that carry their keys stay cheating (`error.cheat`).
+          if (elsewhere && charged && (error.badSignature || error.stale)) this.noteFailed(peer);
+          if (error.badSignature) {
+            if (!elsewhere) this.strike(peer);
+            else if (peer.work < this.chain.tip.work) this.unstruck(peer, 'Too many payments whose signatures fail here.');
+          }
+          // Old keys: a node at our tip knows they were changed; one on another tip may not.
+          if (error.stale && !elsewhere) this.unstruck(peer, 'Too many payments signed with keys their accounts changed.');
           // the rest can happen to honest nodes
         }
         return undefined;
+      }
       default: throw cheat(type === TYPES.hello ? 'It said hello twice.' : 'It sent a message that has no place here.');
     }
   }
@@ -632,7 +787,7 @@ export class Peers {
     peer.tail = tail;
     peer.saidOnce = marked && peer.level >= MARKS_ONCE && Boolean(body[67] & ONCE); // the other node dialled this once
     // Over a protected link, twins are looked for once the link has proved the node key (takeIdentity): a greeting's tail can
-    // be copied, a node key can't (Season 1 report B2, 1.2.3).
+    // be copied, a node key can't (1.2.3).
     if (this.links !== 'off' && peer.level >= LINK_LEVEL && !(body[67] & NO_LINKS)) return this.startLink(peer, body);
     if (this.closeTwins(peer)) return undefined;
     if (peer.pin) throw turnAway(peer, "It can't set up a protected link, and this node was given its node key to check.");
@@ -642,7 +797,7 @@ export class Peers {
 
   // The same node on another connection (its greeting's last 8 bytes are the same on every connection to it). One connection
   // to it is enough, so one may close (`spareOf`). True if `peer` itself closed.
-  // 1.2.3 (report B2): anyone can copy another node's tail into a greeting. So a connection over a protected link is the twin
+  // 1.2.3: anyone can copy another node's tail into a greeting. So a connection over a protected link is the twin
   // only of one that proved the same node key, and a plain one only of another plain one; and a plain connection this node
   // didn't dial never closes one that is already here: then both stay.
   closeTwins(peer) {
@@ -698,11 +853,15 @@ export class Peers {
     // The waiting payments: the best first, up to WELCOME_BYTES; the rest once the node has stayed a while (1.2.3).
     const sent = new Set();
     let bytes = 0;
-    for (const payment of this.queue.pick()) {
+    // While this node is behind the network it doesn't pass on waiting payments: its view of the accounts may be old (1.2.4:
+    // payments signed with keys an account has since changed got a catching-up node banned by its peers).
+    for (const payment of this.holding ? [] : this.queue.pick()) {
       if (!takes(peer, payment.bytes)) continue;
       if (bytes + payment.bytes.length > WELCOME_BYTES) {
         peer.welcomeRest = setTimeout(() => {
           if (this.closed || peer.gone || !this.connections.has(peer)) return;
+          // Not while catching up, and not to a node that doesn't read what it is sent.
+          if (this.holding || peer.socket.writableLength > this.maxUnsent / 4) return;
           for (const later of this.queue.pick()) if (!sent.has(later.id) && takes(peer, later.bytes)) this.send(peer, TYPES.payment, later.bytes);
         }, WELCOME_REST_MS);
         break;
@@ -781,7 +940,7 @@ export class Peers {
     const now = Date.now();
     if (!this.find || now - (peer.shared ?? -Infinity) < this.shareEvery) return;
     peer.shared = now;
-    const toLocal = isLocal(plain(peer.socket.remoteAddress ?? ''));
+    const toLocal = !peer.onion && isLocal(plain(peer.socket.remoteAddress ?? ''));
     const keys = new Set();
     for (const other of this.connections) if (other.ready && other.at) keys.add(other.at); // reached, and still here
     for (const [key, entry] of this.book) if (entry.good && now - entry.good < FRESH) keys.add(key);
@@ -806,10 +965,10 @@ export class Peers {
       if (peer.taken >= MAX_TAKEN) return;
       if (!host) {
         // The sender's own: the address this node sees it from, and the port it says it listens on.
-        if (!isIPv4(from) || (from.startsWith('127.') && port === this.port)) continue;
+        if (peer.onion || !isIPv4(from) || (from.startsWith('127.') && port === this.port)) continue;
         peer.claims = `${from}:${port}`;
         if (peer.claims !== peer.at) this.know(peer.claims);
-      } else if (isIPv4(host) && (!isLocal(host) || isLocal(from)) && !(host.startsWith('127.') && port === this.port)) this.know(`${host}:${port}`);
+      } else if (isIPv4(host) && (!isLocal(host) || (!peer.onion && isLocal(from))) && !(host.startsWith('127.') && port === this.port)) this.know(`${host}:${port}`);
       else continue;
       peer.taken++;
     }
@@ -830,8 +989,8 @@ export class Peers {
       if (peer.dialled !== undefined && isIPv4(host)) taken.add(`${host}:${readPeer(String(peer.dialled)).port}`);
     }
     const waits = entry => (entry.tried ? Math.min(6 * 60 * 60_000, this.retryKnown * 2 ** Math.min(entry.fails, 10)) : 0);
-    // In Veil mode (from 1.2.2) only onion addresses: an IP address through Tor would leave through an exit, and Hostinger,
-    // like many hosts, drops traffic from Tor exits.
+    // In Veil mode (from 1.2.2) only onion addresses: an IP address through Tor would leave through an exit, and many
+    // hosts drop traffic from Tor exits.
     const free = [...this.book].filter(([key, entry]) => !taken.has(key) && now - entry.tried >= waits(entry) && !this.banned(home(readPeer(key).host))
       && (!this.proxy || /\.onion$/i.test(readPeer(key).host)));
     const worked = free.filter(([, entry]) => entry.good);
@@ -920,7 +1079,8 @@ export class Peers {
 
   sync(peer) {
     if (peer.sync || peer.check || peer.far || peer.work <= this.chain.tip.work) return;
-    peer.sync = { last: null, ids: [], next: 0, asked: [] }; // `asked`: blocks asked for and not here yet, in order
+    // `asked`: blocks asked for and not here yet, in order. `claimed`: the work it said it has when this began.
+    peer.sync = { last: null, ids: [], next: 0, asked: [], claimed: peer.work };
     // Some of our newest blocks, then fewer and fewer, back to the start.
     const ids = [];
     for (let height = this.chain.tip.height, step = 1; height > 0; height -= step) {
@@ -952,6 +1112,9 @@ export class Peers {
     for (let at = 0; at < body.length; at += HEADER_SIZE) {
       if (peer.gone) return undefined; // it went while we were checking: another node carries on, with what was checked
       const block = decodeHeader(body.subarray(at, at + HEADER_SIZE));
+      // A block this node found broken, or one built on it, is never fetched again (1.2.4: known and
+      // already-checked headers skipped every check, so the same broken branch could be shown again and again).
+      if (this.chain.broken.has(block.id) || this.chain.broken.has(block.previous)) throw cheat('It showed a block that breaks the rules.');
       const known = this.chain.entries.get(block.id);
       if (known) {
         sync.last = known;
@@ -963,7 +1126,8 @@ export class Peers {
         first = false;
         // Where the branch leaves our chain is known before any work is checked, so a branch that splits too far
         // back costs nothing to refuse.
-        if (this.chain.tooDeep(parent)) return this.refuseFar(peer, block.id, () => this.chain.checkHeader(block, parent));
+        // The alarm's check never builds a RandomX cache: a claim of more work costs the claimer nothing (1.2.4).
+        if (this.chain.tooDeep(parent)) return this.refuseFar(peer, block.id, () => this.chain.checkHeader(block, parent, { cachedOnly: true }));
       }
       // The same header from another node, or from one that went, was checked already: the same id is the same header.
       // It is linked to the parent of this pass, since its old parent may since have become a block of our chain (the
@@ -975,7 +1139,10 @@ export class Peers {
           entry = this.chain.checkHeader(block, parent);
         } catch (error) {
           if (!error.later) throw error;
-          peer.sync = null; // a clock is wrong, theirs or ours. Try again at the next announcement.
+          // A clock is wrong, theirs or ours, or a RandomX cache can't be built yet. What was checked already isn't lost: if it
+          // has more work than our chain, its blocks are fetched now (1.2.4), else try at the next announcement.
+          if (sync.last && sync.last.work > this.chain.tip.work) return this.nextBlock(peer);
+          peer.sync = null;
           return undefined;
         }
         this.checked.set(block.id, entry);
@@ -986,7 +1153,9 @@ export class Peers {
       sync.ids.push(block.id);
       peer.useful = Date.now();
     }
-    if (sync.last && this.chain.tooDeep(sync.last)) return this.refuseFar(peer, undefined, () => sync.last); // its chain splits from ours too far back
+    // A header of our own chain is no branch: it can't split from ours (1.2.4: one old header of our chain, from a node
+    // that claimed more work, raised a checkpoint alarm).
+    if (sync.last && !this.chain.isBest(sync.last) && this.chain.tooDeep(sync.last)) return this.refuseFar(peer, undefined, () => sync.last); // its chain splits from ours too far back
     // Bodies only for a branch whose headers already have more work than our chain: one that would win.
     if (sync.last && sync.last.work > this.chain.tip.work) return this.nextBlock(peer);
     if (this.chain.tip.work >= peer.work || sync.ids.length >= this.planned) {
@@ -1015,9 +1184,23 @@ export class Peers {
   takeBlock(peer, body) {
     const { sync } = peer;
     const wanted = sync?.asked[0];
-    if (!wanted || blockId(body.subarray(0, HEADER_SIZE)) !== wanted) throw cheat("It sent a block we didn't ask for.");
+    // Empty is "I don't have it" (docs/protocol.md, type 5), which an honest node may say of a branch it left and dropped.
+    // Before 1.2.4 it was banned for a day for that.
+    const missing = Boolean(wanted) && body.length === 0;
+    if (!missing && (!wanted || blockId(body.subarray(0, HEADER_SIZE)) !== wanted)) throw cheat("It sent a block we didn't ask for.");
     sync.asked.shift();
     peer.asked = sync.asked.length ? Date.now() : 0; // the wait starts again for the next one that's on its way
+    if (missing && !sync.short) {
+      sync.short = true;
+      this.unstruck(peer, 'Too many blocks it showed and then didn\'t have.');
+    }
+    if (sync.short) {
+      // The blocks after the missing one can't be joined to our chain. The answers still on their way are only waited for; then
+      // this download is over, and its next announcement (or one that came meanwhile) starts a new one. Other nodes carry on.
+      if (sync.asked.length) return undefined;
+      peer.sync = null;
+      return peer.work === sync.claimed ? undefined : this.sync(peer);
+    }
     if (!this.chain.entries.has(wanted)) this.chain.add(body); // unless another node brought it first
     this.checked.delete(wanted);
     this.relayed.in++;
@@ -1071,8 +1254,8 @@ export class Peers {
       const reward = peer.ready && peer.about?.reward;
       if (!reward) continue;
       const address = plain(peer.socket.remoteAddress ?? '');
-      if (this.oneLocal || !LOOPBACK.test(address)) {
-        const from = home(address);
+      if (this.oneLocal || peer.onion || !LOOPBACK.test(address)) {
+        const from = peer.onion ? 'onion' : home(address); // all of Tor is one home: it can't show more (1.2.4)
         if (!homes.has(from)) homes.set(from, reward);
         if (homes.get(from) !== reward) continue;
       }

@@ -1,12 +1,15 @@
 // The blockchain: checks blocks, keeps every account's balance, and follows the chain with the most work.
+import { createHash } from 'node:crypto';
 import { decodeBlock, genesisId, powHash } from './block.js';
-import { keyHeight, randomxHash } from './randomx.js';
+import { KEY_EVERY, keyHeight, randomxHash } from './randomx.js';
 import { earliestTime, nextTarget, workOf } from './difficulty.js';
 import { carried, checkSignatures, sameKeys } from './payment.js';
 import { Refused } from './refused.js';
-import { CLOCK_AHEAD, REWARD_WAIT, rewardAt } from './rules.js';
+import { CLOCK_AHEAD, maxBlockSizeOf, REWARD_WAIT, rewardAt } from './rules.js';
+
+export const KEY_BUILD_EVERY = 10; // SECONDS (this.now() is in seconds) between RandomX caches built for keys older than the tip's (1.2.4)
 import { applyControl, applyRelease, initialState, slimItem, startBlock } from './bridge.js';
-import { fromHex } from './bytes.js';
+import { fromHex, toHex } from './bytes.js';
 
 const EMPTY = Object.freeze({ balance: 0n, nonce: 0n, keys: Object.freeze([]) });
 
@@ -30,7 +33,11 @@ export function keyRules(payment, account, refuse) {
   if (payment.kind === 'keyChange') {
     if (payment.generation !== generation) throw refuse(`This key change is for key generation ${payment.generation}, but the account is on ${generation}.`);
     const next = copy({ lattice: payment.newLatticeKey, hash: payment.newHashKey });
-    if (keys.some(old => sameKeys(old, next))) throw refuse('This account used these keys before. A key change needs new ones.');
+    // A fingerprint of each key pair, made once (1.2.4): before, every key change compared its keys byte by
+    // byte with the account's whole history, so a long history of keys that share most of their bytes made each one slow. Equal
+    // fingerprints are still compared byte by byte, so the rule is exactly what it was.
+    const print = keysPrint(next);
+    if (keys.some(old => keysPrint(old) === print && sameKeys(old, next))) throw refuse('This account used these keys before. A key change needs new ones.');
     keys = [...keys, next];
   }
   return { signer, keys, generation };
@@ -43,10 +50,20 @@ const MAX_NOTED = 50; // chain changes and refused branches kept for the alarm (
 // every block built on them. A node that has caught up never needs more than a few (it never rewrites more than
 // `maxReorg` blocks), and bodies are only fetched for a branch whose headers already show more work (peers.js), so the
 // limit only stops a node being filled with blocks that never win.
+const prints = new WeakMap(); // key pair -> sha256 of both keys (1.2.4)
+const keysPrint = keys => {
+  let print = prints.get(keys);
+  if (!print) prints.set(keys, (print = createHash('sha256').update(keys.lattice).update(keys.hash).digest('hex')));
+  return print;
+};
+
 export const MAX_SIDE_BYTES = 64_000_000;
+// At least a whole branch of `maxReorg` + 2 full blocks fits (1.2.4: with 4 MB blocks, 64 MB held 16, so a
+// heavier branch of 18 or more full blocks, still under mainnet's limit of 30, wiped itself out while it was fetched).
+export const sideLimit = network => Math.max(MAX_SIDE_BYTES, ((network?.maxReorg ?? 6) + 2) * maxBlockSizeOf(network));
 
 export class Chain {
-  constructor({ network, store, now = () => Math.floor(Date.now() / 1000), onChange = () => {}, maxSide = MAX_SIDE_BYTES }) {
+  constructor({ network, store, now = () => Math.floor(Date.now() / 1000), onChange = () => {}, maxSide = sideLimit(network) }) {
     Object.assign(this, { network, store, now, maxSide, onChange: () => {} });
     const genesis = { id: genesisId(network), height: 0, time: network.startTime, work: 0n };
     this.entries = new Map([[genesis.id, genesis]]); // every block we have, on any branch
@@ -60,6 +77,9 @@ export class Chain {
     this.sideBytes = 0;
     this.bridge = initialState(network.bridge); // the bridge rule's state at the tip (bridge.js), on a network with a bridge
     this.bridgeLog = []; // every bridge item in the winning chain, oldest first, without signatures
+    this.bridgeCredits = new Map(); // address -> [{ height, amount }]: bridge releases paid out to it, for the explorer (1.2.4)
+    // The most key changes any one account has made, for the alarm (1.2.4). Only ever goes up.
+    this.mostKeyChanges = 0;
     // For the alarm, since this node started. `reorgs`: the times it left blocks of its own for a branch with more
     // work. `refused`: branches with more work it did not follow, because they would rewrite more blocks than the
     // network allows or a checkpoint block. One of those means an attack, or that this node is on the wrong side.
@@ -79,11 +99,42 @@ export class Chain {
 
   // A block's work: scrypt of its header (block.js), or from the network's RandomX switch on (rules.js `randomx`), RandomX of
   // it with the key of its own branch (randomx.js).
-  workHash(header, height, parent) {
+  workHash(header, height, parent, cachedOnly = false) {
     const switched = this.network.randomx;
     if (!switched || height < switched.from) return powHash(header);
-    return randomxHash(this.keyFor(height, parent), header);
+    return this.keyedHash(this.keyFor(height, parent), header, height, cachedOnly);
   }
+
+  // From 1.2.4: the RandomX addon keeps two light caches (256 MiB each) and builds a missing one on this
+  // thread, which takes a while. From block 20,545 three keys exist, so headers with no work at all, each with another old
+  // key, could make a node build caches again and again before their work is even compared. Now the key the next block needs
+  // (the tip's) is never pushed out by another one, and a cache for any other key is built at most once every
+  // KEY_BUILD_EVERY seconds when it is OLDER than the tip's (only branches that split far back need those: the attack); a header
+  // that would need one sooner is "try again later" (not cheating: an honest node may send it). A newer key (a node catching up
+  // across a key change) is never limited: such a header sits on headers that already showed their work.
+  // `cached` mirrors the addon's two caches, newest use first: it drops the one used longest ago, as the addon does.
+  keyedHash(key, header, height = this.tip.height + 1, cachedOnly = false) {
+    const hex = toHex(key), pinned = toHex(this.keyFor(this.tip.height + 1, this.tip));
+    this.cached ??= [];
+    if (!this.cached.includes(hex)) {
+      if (hex !== pinned) {
+        if (cachedOnly) throw new Refused('Not checked: its RandomX key has no cache here.', { later: true });
+        // Throttled: keys two or more key periods older than the tip's. The one just before stays free: an
+        // honest reorganisation across a key change, within maxReorg, needs it; no honest branch within maxReorg needs older.
+        const older = keyHeight(height) < keyHeight(this.tip.height + 1) - KEY_EVERY;
+        if (older && this.now() - (this.builtAt ?? -Infinity) < KEY_BUILD_EVERY) throw new Refused('This header needs a RandomX key this node has no cache for right now. Try again later.', { later: true });
+        if (older) this.builtAt = this.now();
+        // The tip's key used last, so the new cache takes the other place.
+        if (this.cached.includes(pinned)) {
+          this.rxHash(fromHex(pinned, 32), header);
+          this.cached = [pinned, ...this.cached.filter(k => k !== pinned)];
+        }
+      }
+      this.cached = [hex, ...this.cached].slice(0, 2); // the one used longest ago goes, in the addon too
+    } else this.cached = [hex, ...this.cached.filter(k => k !== hex)];
+    return this.rxHash(key, header);
+  }
+  rxHash(key, header) { return randomxHash(key, header); } // tests can count the hashes
 
   // The RandomX key for the block at `height` after `parent`: the id of its ancestor at keyHeight(height). On the winning chain
   // that is a lookup; a side branch is walked back until it meets the winning chain or reaches that height.
@@ -110,7 +161,8 @@ export class Chain {
   earliestTime(parent) { return earliestTime(this.network, parent); }
 
   // Checks everything a header can show by itself. Cheap rules come first, mining work last.
-  checkHeader(block, parent, { saved = false } = {}) {
+  // `cachedOnly`: check the work only with a RandomX key that is already cached (the alarm's check of a refused branch: 1.2.4).
+  checkHeader(block, parent, { saved = false, cachedOnly = false } = {}) {
     const cheat = reason => new Refused(reason, { cheat: true });
     if (parent.broken || this.broken.has(block.id)) throw cheat('This block is broken or follows a broken one.');
     if (block.previous !== parent.id || block.height !== parent.height + 1) throw cheat('This block has the wrong height or parent.');
@@ -121,7 +173,7 @@ export class Chain {
     const target = this.nextTarget(parent, block.time);
     if (!saved) {
       if (block.time > this.now() + CLOCK_AHEAD) throw new Refused("This block's time is too far ahead.", { later: true });
-      if (this.workHash(block.header, block.height, parent) > target) throw cheat('This block does not have enough work.');
+      if (this.workHash(block.header, block.height, parent, cachedOnly) > target) throw cheat('This block does not have enough work.');
     }
     const difficulty = workOf(target);
     return {
@@ -182,6 +234,7 @@ export class Chain {
   // branch is one note, kept under its first block. `claimed`: the work the other node says its branch has, when only
   // the branch's first headers were checked (peers.js, a branch that splits too far back).
   noteRefused(entry, claimed = entry.work) {
+    if (this.isBest(entry)) return; // our own chain is never a refused branch (1.2.4)
     let first = entry;
     while (!this.isBest(this.upFrom(first))) first = this.upFrom(first);
     const fork = this.upFrom(first);
@@ -290,10 +343,12 @@ export class Chain {
     const rule = this.network.bridge;
     let bridge = this.bridge;
     const bridgeItems = [];
+    let credits = [];
     if (rule && entry.height >= rule.from) {
       const started = startBlock(bridge, entry.height, rule);
       bridge = started.state;
-      for (const credit of started.credits) give(credit.to, credit.amount);
+      credits = started.credits;
+      for (const credit of credits) give(credit.to, credit.amount);
     }
     for (const payment of payments) {
       if (payment.kind === 'bridgeRelease' || payment.kind === 'bridgeControl') {
@@ -321,6 +376,7 @@ export class Chain {
       changed.set(from, { balance: sender.balance - amount - fee, nonce: nonce + 1n, keys });
       if (amount) give(to, amount);
       records.push({ id: payment.id, kind: payment.kind, from, to, amount, fee, nonce, generation, height: entry.height });
+      if (payment.kind === 'keyChange' && generation + 1 > this.mostKeyChanges) this.mostKeyChanges = generation + 1;
     }
     // This reward can be spent from the next block on.
     const rewarded = entry.height - REWARD_WAIT + 1;
@@ -328,6 +384,11 @@ export class Chain {
 
     entry.bridgeBefore = this.bridge;
     entry.bridgeItems = bridgeItems;
+    entry.bridgeCredits = credits.map(({ to, amount }) => ({ to, amount }));
+    for (const { to, amount } of entry.bridgeCredits) {
+      if (!this.bridgeCredits.has(to)) this.bridgeCredits.set(to, []);
+      this.bridgeCredits.get(to).push({ height: entry.height, amount });
+    }
     this.bridge = bridge;
     this.bridgeLog.push(...bridgeItems);
     entry.before = new Map([...changed.keys()].map(address => [address, this.accounts.get(address)]));
@@ -352,6 +413,11 @@ export class Chain {
       this.bridge = entry.bridgeBefore;
       this.bridgeLog.length -= entry.bridgeItems.length;
     }
+    for (const { to } of [...(entry.bridgeCredits ?? [])].reverse()) {
+      const list = this.bridgeCredits.get(to);
+      list.pop();
+      if (!list.length) this.bridgeCredits.delete(to);
+    }
     for (const [address, account] of entry.before) {
       if (account) this.accounts.set(address, account);
       else this.accounts.delete(address);
@@ -369,6 +435,6 @@ export class Chain {
         else this.sent.delete(payment.from);
       }
     }
-    entry.before = entry.payments = entry.bridgeBefore = entry.bridgeItems = undefined;
+    entry.before = entry.payments = entry.bridgeBefore = entry.bridgeItems = entry.bridgeCredits = undefined;
   }
 }

@@ -39,8 +39,14 @@ export async function startNode({ network, folder, port, api, site, trustProxy, 
   const tries = new Tries({ file: join(folder, 'refused.json'), log });
   queue.onBadSignature = (from, print) => tries.add(from, print);
   // Adds a payment to the queue and passes it on. Throws Refused if something is wrong with it.
-  const submit = (bytes, from) => {
-    const payment = queue.add(bytes);
+  const submit = (bytes, from, { beforeCheck } = {}) => {
+    const payment = queue.add(bytes, { beforeCheck });
+    // While this node is still catching up (`alone`: since it started, or after it was cut off) it passes nothing on: a payment
+    // may be valid only on its old view of the accounts (keys changed since). From the API too. It stays in the queue and goes
+    // out once the node has caught up (1.2.4). Not `behind()`: that
+    // believes what other nodes claim, so a lying node could switch the relay off. Receivers no longer strike such
+    // payments either (queue.js STALE_BLOCKS), which also covers nodes 1 to 3 blocks behind and older versions.
+    if (talk.holding) return payment;
     talk.sharePayment(payment, from);
     for (const next of queue.takeFresh()) talk.sharePayment(next); // held payments that could follow it, in order
     return payment;
@@ -54,13 +60,21 @@ export async function startNode({ network, folder, port, api, site, trustProxy, 
   const paused = () => (!network.pauseAlone ? false : talk.count === 0 ? 'peers' : chain.alone ? 'loading' : false);
   const node = { chain, queue, peers: talk, submit, paused, tries, started: Date.now() };
   if (faucet) node.faucet = new Faucet({ chain, queue, submit, keys: faucet });
+  let held = true; // a node starts out catching up
   chain.onChange = ({ returned }) => {
     const shared = queue.refresh(returned);
-    for (const payment of shared) talk.sharePayment(payment);
+    // The new tip first, then payments that may depend on it (1.2.4: receivers judge a payment's
+    // signatures by the work its sender claims).
     talk.announce();
-    // A node passes a payment on once. One that a node missed (it was busy, or turned it away before this block came)
-    // is offered again here: the first few waiting payments, which hold up everything behind them.
-    for (const payment of queue.firstInLines()) if (!shared.includes(payment)) talk.sharePayment(payment);
+    const hold = talk.holding;
+    if (!hold && held) for (const payment of queue.pick()) talk.sharePayment(payment); // caught up: what waited goes out, once
+    else if (!hold) {
+      for (const payment of shared) talk.sharePayment(payment);
+      // A node passes a payment on once. One that a node missed (it was busy, or turned it away before this block came)
+      // is offered again here: the first few waiting payments, which hold up everything behind them.
+      for (const payment of queue.firstInLines()) if (!shared.includes(payment)) talk.sharePayment(payment);
+    }
+    held = hold;
     node.miner?.update();
   };
   node.close = async () => {

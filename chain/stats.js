@@ -172,6 +172,7 @@ export class Stats {
     for (const { from, to, amount, fee, height } of history.get(address) ?? []) {
       changes.push([height, (to === address ? amount : 0n) - (from === address ? amount + fee : 0n)]);
     }
+    for (const { height, amount } of this.chain.bridgeCredits?.get(address) ?? []) changes.push([height, amount]); // bridge payouts (1.2.4)
     if (!changes.length) return [];
     changes.sort((a, b) => a[0] - b[0]);
     const first = changes[0][0];

@@ -5,7 +5,7 @@
 // Colour follows the terminal: full colour where it says so, 256 colours otherwise, none with NO_COLOR.
 import { syncLeft } from './cli.js';
 import { oddsOf, oddsWords, worthWords } from './odds.js';
-import { amber, ascii, blue, bold, colours, cut, dim, gold, green, light, lilac, pad, plainGlyphs, red, tag, visible, width } from './style.js';
+import { amber, ascii, blue, bold, colours, cut, dim, gold, green, light, lilac, pad, parseClean, plainGlyphs, red, tag, visible, width } from './style.js';
 
 const COIN = 100_000_000n;
 const out = process.stdout;
@@ -104,7 +104,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   const get = async path => {
     const response = await fetch(BASE + path, { signal: AbortSignal.timeout(4000) });
     if (!response.ok) throw new Error(`${path}: ${response.status}`);
-    return response.json();
+    return parseClean(await response.text()); // no control characters from the node (1.2.4)
   };
   const state = { status: null, network: null, stats: null, blocks: [], account: null, error: null, log: [], arrived: 0, slide: 0, connected: null, rates: [] };
   const MAX_LOG = 300;

@@ -81,7 +81,7 @@ export class Faucet {
     const planned = (this.queue.lines.get(this.address) ?? []).reduce((sum, payment) => sum + payment.amount + payment.fee, 0n);
     // Once the chain keeps the faucet's keys, it sends the short form, which is about 2 KB smaller and cheaper.
     const short = this.chain.account(this.address).keysStored;
-    const fee = minFee(short ? SHORT_PAYMENT_SIZE : PAYMENT_SIZE);
+    const fee = minFee(short ? SHORT_PAYMENT_SIZE : PAYMENT_SIZE, this.chain.network); // the network's own fee (1.2.4: it was always the testnet's)
     if (this.chain.account(this.address).spendable < planned + GIFT + fee) {
       throw new Refused('The faucet is empty right now. Mining fills it again, so try later.');
     }

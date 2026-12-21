@@ -13,8 +13,9 @@ import { fromHex, toHex } from './bytes.js';
 import { addressOf, carried, checkHash, checkLattice, createKeys, decodePayment, FORMS, signKeyChange, signPayment } from './payment.js';
 import { addressFor, entropyToPhrase, keysFor, newEntropy, phraseToEntropy } from './phrase.js';
 import { qrMatrix } from './qr.js';
-import { COIN, DEFAULT_NETWORK, expiryFrom, highestBelievable, minFee, NETWORKS } from './rules.js';
-import { amber, bold, colours, dim, green, light, lilac, pad, panel, red, table } from './style.js';
+import { believableHeight, plannedHeight } from './believable.js';
+import { COIN, DEFAULT_NETWORK, expiryFrom, minFee, NETWORKS } from './rules.js';
+import { amber, bold, colours, dim, green, light, lilac, pad, panel, parseClean, red, table } from './style.js';
 import { isVault, lockVault, openVault, passwordProblem } from './vault.js';
 import { askHidden, askPassword, checkOwn, isChecked, keyListProblem, markChecked, openWallet, ownPublicKeys, readWallet, saveWallet } from './wallet-file.js';
 import { MAIN, nameProblem, walletStore } from './wallet-store.js';
@@ -24,7 +25,7 @@ const RUN = LAUNCHED ? 'nostra wallet' : 'node wallet.js'; // how the user start
 const RUN_TX = LAUNCHED ? 'nostra tx' : 'node wallet.js tx';
 const UNIT = 'N';
 const SIGNATURES = 'ML-DSA-65 and SLH-DSA-SHA2-128s';
-const EXPLORER = { testnet: 'https://explorer.nostra.sh' }; // where a payment can be looked up, for networks that have one
+const EXPLORER = { mainnet: 'https://explorer.nostra.sh', testnet: 'https://testnet.nostra.sh' }; // where a payment can be looked up, for networks that have one
 const MAIN_FILE = process.env.NOSTRA_WALLET ?? 'wallet.json';
 const store = walletStore({ mainFile: MAIN_FILE, folder: process.env.NOSTRA_WALLETS || undefined });
 
@@ -61,6 +62,7 @@ const HELP = () => [
     ['--api <where>', `your node’s API port (${NETWORKS[DEFAULT_NETWORK].api}), an https address${DEFAULT_NETWORK === 'testnet' ? ', or public' : ''}`],
     ['--fee <amount>', 'normally the lowest for the payment’s size'],
     ['--yes', 'send without asking, for scripts'],
+    ['--repeat', 'send: the same amount again, on purpose'],
     ['--again', 'send though an older payment may go in'],
     ['--wait, --no-wait', 'send: watch until it’s in a block, or don’t'],
     ['--json', 'answers as JSON, for scripts'],
@@ -85,6 +87,7 @@ function readArgs() {
         network: { type: 'string', default: DEFAULT_NETWORK }, // or local, for trying things on one computer
         fee: { type: 'string' }, // normally the lowest fee for the payment's size
         yes: { type: 'boolean', default: false }, // send without asking first, for scripts
+        repeat: { type: 'boolean', default: false }, // send: the same amount to the same address again (1.2.4). `again` covers it too
         again: { type: 'boolean', default: false }, // send: a new payment while an earlier one may still go in
         wait: { type: 'boolean', default: false }, // send: watch until the payment is in a block (the usual in a terminal)
         'no-wait': { type: 'boolean', default: false }, // send: don't
@@ -209,14 +212,59 @@ async function findApi() {
   console.error(`${local ? `The node on this computer is still catching up (block ${local.height})` : 'No node on this computer'}, so this asks the public testnet API (wallet.nostra.sh). Your keys stay here.`);
   return (base = PUBLIC_API);
 }
+// An answer's text, at most MAX_ANSWER bytes: a real one is well under 100 KB, and one without an end would fill this
+// computer's memory (1.2.4).
+const MAX_ANSWER = 2_000_000;
+async function capped(response, host) {
+  const parts = [];
+  let size = 0;
+  try {
+    for await (const part of response.body ?? []) {
+      size += part.length;
+      if (size > MAX_ANSWER) break; // leaving the loop closes the connection
+      parts.push(part);
+    }
+  } catch {
+    throw new Error(`${host} stopped in the middle of its answer. Try again in a moment.`);
+  }
+  if (size > MAX_ANSWER) throw new Error(`The answer from ${host} is far too long. Choose another node with --api.`);
+  return Buffer.concat(parts).toString('utf8');
+}
+
+// What a node says about an account, checked once, before anything shows it, counts with it or signs by it (1.2.4:
+// a counter written "0x2" was shown as one thing and signed as another, and the text "false" for
+// `keysStored` chose the wrong form). Amounts and counters are plain decimal text, `keysStored` is true or false, and the
+// key generation is a whole number, as every node of ours writes them. Anything else is refused whole.
+const DECIMAL = /^(0|[1-9]\d{0,19})$/, HEX64 = /^[0-9a-f]{64}$/, ADDRESS = /^0x[0-9a-f]{64}$/;
+async function readAccount(address) {
+  const account = await api(`accounts/${address}`);
+  const wrong = what => new Error(`The node’s answer about this account isn’t right (${what}). Nothing was signed. Use your own node (--api <port>), or another one.`);
+  for (const field of ['balance', 'spendable', 'nonce', 'nextNonce']) if (typeof account[field] !== 'string' || !DECIMAL.test(account[field])) throw wrong(field);
+  if (typeof account.keysStored !== 'boolean') throw wrong('keysStored');
+  if (!Number.isInteger(account.generation) || account.generation < 0 || account.generation > 0xffff_ffff) throw wrong('generation');
+  const whole = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+  const payment = q => q && typeof q === 'object' && typeof q.id === 'string' && HEX64.test(q.id) && ADDRESS.test(q.from) && ADDRESS.test(q.to)
+    && ['amount', 'fee', 'nonce'].every(field => typeof q[field] === 'string' && DECIMAL.test(q[field]))
+    && (q.height === null || q.height === undefined || whole(q.height));
+  const list = account.payments ?? [];
+  if (!Array.isArray(list) || !list.every(payment)) throw wrong('payments');
+  if (account.lastSent !== null && account.lastSent !== undefined && !payment(account.lastSent)) throw wrong('lastSent');
+  const numbers = q => q && { ...q, height: q.height ?? null, time: whole(q.time), confirmations: whole(q.confirmations) ?? 0 };
+  return { ...account, keyChangeWaiting: account.keyChangeWaiting === true, count: whole(account.count) ?? 0, mined: { ...account.mined, count: whole(account.mined?.count) ?? 0 },
+    payments: list.map(numbers), lastSent: numbers(account.lastSent) ?? null };
+}
+
 // One question to the node. Problems come back in plain words, with `status` when the node itself said no.
 async function api(path, body) {
   const at = await findApi(), own = at.startsWith('http://');
   const response = await fetch(`${at}/${path}`, { ...(body && { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), signal: AbortSignal.timeout(20_000) })
     .catch(() => { throw new Error(own ? `No node answers at ${at}. Start one first (nostra node, or nostra mine), or choose another with --api.` : `${new URL(at).host} doesn’t answer. Check the internet connection, or choose a node with --api.`); });
-  const answered = await response.json().catch(() => null);
-  if (!response.ok || !answered) {
-    const said = response.status === 429 ? `${answered?.error ?? 'The node is asked too often.'} Nothing was sent.` : answered?.error ?? `${new URL(at).host} answered ${response.status}. Try again in a moment.`;
+  const text = await capped(response, new URL(at).host);
+  const answered = safely(() => parseClean(text), null); // no control characters from the node (1.2.4)
+  if (!response.ok || !answered || typeof answered !== 'object') {
+    // A node on another computer's own words are shown as its words, cut short (1.2.4).
+    const theirs = text => (own ? text : `The node at ${new URL(at).host} said: “${String(text).slice(0, 200)}”`);
+    const said = response.status === 429 ? `${answered?.error ? theirs(answered.error) : 'The node is asked too often.'} Nothing was sent.` : answered?.error ? theirs(answered.error) : `${new URL(at).host} answered ${response.status}. Try again in a moment.`;
     throw Object.assign(new Error(said), { status: response.status });
   }
   return answered;
@@ -246,8 +294,8 @@ function chooseFee(size, network) {
 // valid for years. The clock says how far the chain can be (rules.js).
 function heightProblem(network, height) {
   if (!Number.isSafeInteger(height) || height < 0) return 'The node gave no block height. Nothing was signed. Choose another node with --api.';
-  const most = highestBelievable(network);
-  return height > most ? `This node says the chain is at block ${height.toLocaleString('en-GB')}, but it can't be past about block ${most.toLocaleString('en-GB')} yet. Nothing was signed. Choose another node with --api.` : null;
+  const most = believableHeight(network);
+  return height > most ? `This node says the chain is at block ${height.toLocaleString('en-GB')}, but it can't be past about block ${most.toLocaleString('en-GB')} yet. Nothing was signed. Choose another node with --api, or check this computer's clock.` : null;
 }
 
 // Checks the node is on our network, and reads the account.
@@ -257,12 +305,14 @@ async function prepare() {
   const status = await nodeStatus(network);
   const problem = heightProblem(network, status.height);
   if (problem) throw new Error(problem);
-  const account = await api(`accounts/${wallet.address}`);
+  const account = await readAccount(wallet.address);
   const counter = await counterProblem(network, wallet.address, account);
   if (counter?.problem) throw new Error(counter.problem);
   // Signed payments are valid for about a day of blocks, so one that never got in can't be used much later. `prove`: keys
   // of a key change, which prove the counter only once proveCounter() has found them among this wallet's own (1.2.3).
-  return { name, file, wallet, network, status, account, expires: expiryFrom(network, status.height), prove: counter?.prove ?? null };
+  // The last block comes from the lower of the node's height and the planned one (1.2.4): a made-up
+  // height can't stretch how long a payment stays valid, and a chain that runs fast only makes it expire sooner.
+  return { name, file, wallet, network, status, account, expires: expiryFrom(network, Math.min(status.height, plannedHeight(network) ?? status.height)), prove: counter?.prove ?? null };
 }
 
 // After the password (1.2.3): a proof signed with keys from after a key change counts only if they are this wallet's own keys
@@ -273,7 +323,8 @@ async function proveCounter(prepared, password) {
   if (!prove) return;
   const own = await ownPublicKeys(file, Number(account.generation ?? 0), password);
   const same = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
-  if (own.some(keys => same(keys.lattice, prove.keys.lattice) && same(keys.hash, prove.keys.hash))) return;
+  const at = own.findIndex(keys => same(keys.lattice, prove.keys.lattice) && same(keys.hash, prove.keys.hash));
+  if (at >= 0) return generationProblem(account, at + 1, prove.payment); // own[0] is generation 1
   throw new Error(`This node says this account’s next counter is ${account.nextNonce}, but the payment with counter ${prove.nonce} it shows as proof isn’t signed with this wallet’s keys. A wrong counter can let a payment go in twice, so nothing was signed. Use your own node (--api <port>), or another one.`);
 }
 
@@ -282,16 +333,34 @@ async function proveCounter(prepared, password) {
 // gap, and the next payment that fills the gap would let both go in. A node on this computer is your own.
 // Answers { problem } (nothing may be signed), { prove } (keys from after a key change, checked against this wallet's own
 // keys once the password is given: proveCounter), or null.
+// 1.2.4: the key generation the wallet signs with comes
+// from the node as well. It must be the one the counter proof shows: the generation whose keys signed the proof, one more if
+// the proof is a key change. Else a node could get a payment signed with next generation's keys, held until a key change.
+function generationProblem(account, signedWith, proof) {
+  const after = proof.kind === 'keyChange' ? proof.generation + 1 : signedWith;
+  if (proof.kind === 'keyChange' && proof.generation !== signedWith) throw new Error(`The key change this node shows as proof says generation ${proof.generation}, but it is signed with this account’s generation ${signedWith} keys. Nothing was signed.`);
+  if (Number(account.generation ?? 0) !== after) throw new Error(`This node says this account is on key generation ${account.generation}, but its newest payment shows generation ${after}. Nothing was signed. Use your own node (--api <port>), or another one.`);
+}
 async function counterProblem(network, address, account) {
   const next = BigInt(account.nextNonce ?? -1);
   if (next < 0n) return { problem: 'The node didn’t say this account’s next counter. Nothing was signed.' };
-  if (next === 0n || (await findApi()).startsWith('http://')) return null;
-  const before = (account.payments ?? []).find(q => q.from === address && String(q.nonce) === String(next - 1n));
+  if ((await findApi()).startsWith('http://')) return null;
+  if (next === 0n) return Number(account.generation ?? 0) === 0 ? null : { problem: `This node says this account is on key generation ${account.generation}, but it has never sent anything, so it can't have changed keys. Nothing was signed.` };
+  // `lastSent` too: the newest 50 payments can all be ones others sent to this address (1.2.4: dust blocked sending).
+  const before = [...(account.payments ?? []), ...(account.lastSent ? [account.lastSent] : [])].find(q => q.from === address && String(q.nonce) === String(next - 1n));
+  // This wallet's own key change waits for a block: nothing can be sent until it is in (the node's queue refuses it too).
+  if (account.keyChangeWaiting || (before?.kind === 'keyChange' && !before.height)) return { problem: 'A key change from this account is waiting for a block. Send after the next block.' };
   const c = before && await checkSigned(before.id, network).catch(() => null);
   if (!(c && c.lattice && c.hash && c.payment.from === address && c.payment.nonce === next - 1n)) {
     return { problem: `This node says this account’s next counter is ${next}, but doesn’t show the payment with counter ${next - 1n} that proves it. A wrong counter can let a payment go in twice, so nothing was signed. Use your own node (--api <port>), or another one.` };
   }
-  return c.keys === 'changed' ? { prove: { keys: c.used, nonce: next - 1n } } : null;
+  if (c.keys === 'changed') return { prove: { keys: c.used, nonce: next - 1n, payment: c.payment } };
+  try {
+    generationProblem(account, 0, c.payment); // signed with the keys that make the address: generation 0
+  } catch (error) {
+    return { problem: error.message };
+  }
+  return null;
 }
 
 // --- Payments this wallet signed ------------------------------------------------------------------------------------
@@ -303,28 +372,82 @@ const journalOf = file => `${file}.sent.json`;
 const readJournal = file => safely(() => JSON.parse(readFileSync(journalOf(file), 'utf8')), []);
 function writeJournal(file, list) {
   if (!list.length) return rmSync(journalOf(file), { force: true });
-  writeFileSync(`${journalOf(file)}.new`, JSON.stringify(list, null, 2), { mode: 0o600 });
-  renameSync(`${journalOf(file)}.new`, journalOf(file));
+  const fresh = `${journalOf(file)}.${process.pid}.new`; // its own name: two sends can write at the same time (1.2.4)
+  writeFileSync(fresh, JSON.stringify(list, null, 2), { mode: 0o600 });
+  renameSync(fresh, journalOf(file));
 }
 // Sorts this wallet's earlier payments on this network: `waiting` (the node has it), `lost` (the node doesn't, and its
 // counter isn't shown used). The ones in a block, or whose counter a payment signed by this account used, are done
 // and leave the list. A node can't fake that: the other payment's signatures are checked here.
-async function earlier(file, network, address, account) {
-  const all = readJournal(file), keep = [], waiting = [], lost = [];
+// A node on another computer can say anything about a payment: that it's in a block, that it's waiting, that its time is
+// over. If it kept the payment back instead, a second one for the same thing would be paid as well (1.2.4). So with such a node a payment stays in the list until its last block is surely past: by the
+// node's height AND by this computer's clock (KEPT_FOR; a payment is signed for about a day). That holds too when the node shows
+// another payment with the same counter in a block: its signatures prove it was signed, not that it's in a block. Until then `said` names the
+// ones that are in a block or waiting only by the node's word, and send asks before it pays the same again.
+const KEPT_FOR = 3 * 24 * 60 * 60_000, ASK_AGAIN = 20, KEEP_BYTES = 50;
+async function earlier(file, network, address, account, height = null) {
+  const own = (await findApi()).startsWith('http://'); // a node on this computer is believed, as everywhere in this wallet
+  const all = readJournal(file), keep = [], waiting = [], lost = [], said = [], unsure = [];
+  const past = p => BigInt(account.nonce) > BigInt(p.nonce);
+  // Those a node already said are in a block: the newest few are asked about again, and only the newest keep their bytes
+  // (for resend), so a wallet that sends a lot stays quick.
+  const marked = all.filter(p => p.network === network.name && p.from === address && (p.inBlock || p.replaced));
+  const asked = new Set(marked.slice(-ASK_AGAIN)), bytes = new Set(marked.slice(-KEEP_BYTES));
+  let changed = false;
   for (const p of all) {
     if (p.network !== network.name || p.from !== address) { keep.push(p); continue; }
-    const seen = await api(`payments/${p.id}`).then(answer => answer, error => (error.status === 404 ? null : 'unknown'));
-    // In a block, by the node's word, and its account's counter is past this one (1.2.3: both, not the height alone).
-    if (seen?.height && BigInt(account.nonce ?? -1) > BigInt(p.nonce)) continue;
-    if (seen && seen !== 'unknown') { keep.push(p); waiting.push(p); continue; }
-    const used = (account.payments ?? []).find(q => q.height && q.from === address && String(q.nonce) === String(p.nonce) && q.id !== p.id);
+    const over = p.expires && Number.isSafeInteger(height) && height > p.expires;
+    if (!own && over && Date.now() - Date.parse(p.at) > KEPT_FOR) continue;
+    // Its counter is above the next one: an honest node counts what it has, so this one is missing something. It may go in.
+    const above = !own && BigInt(p.nonce) > BigInt(account.nextNonce);
+    if (above && p.replaced) { keep.push(p); lost.push({ ...p, odd: true }); continue; }
+    // Another payment took its counter, by the node's word: nothing the node says later makes that surer.
+    if (!own && p.replaced) {
+      if (p.hex && !bytes.has(p)) { delete p.hex; changed = true; }
+      keep.push(p); said.push(p);
+      continue;
+    }
+    const seen = !own && p.inBlock && !asked.has(p) ? { height: p.inBlock }
+      : await api(`payments/${p.id}`).then(answer => answer, error => (error.status === 404 ? null : 'unknown'));
+    const inBlock = Number.isSafeInteger(seen?.height) && seen.height > 0 && past(p);
+    if (own) {
+      // In a block, and its account's counter is past this one (1.2.3: both, not the height alone).
+      if (inBlock) continue;
+      // Past its last block, and the account's counter is past it: it can't go in any more (1.2.4: after a
+      // key change a lost payment was never proven replaced, and warned on every send for good).
+      if (over && past(p)) continue;
+    }
+    if (seen && seen !== 'unknown') {
+      if (above) { keep.push(p); lost.push({ ...p, odd: true }); continue; }
+      const kept = own || !inBlock ? p : { ...p, inBlock: seen.height };
+      if (kept !== p && p.inBlock !== seen.height) changed = true;
+      if (kept.inBlock && kept.hex && p.inBlock && !bytes.has(p)) { delete kept.hex; changed = true; }
+      keep.push(kept);
+      (own ? waiting : said).push(kept);
+      continue;
+    }
+    // No answer about one that a node put in a block before: that word stands, and nothing is said to be missing.
+    if (!own && seen === 'unknown' && p.inBlock) { keep.push(p); if (above) lost.push({ ...p, odd: true }); else said.push(p); continue; }
+    const used = [...account.payments, ...(account.lastSent ? [account.lastSent] : [])].find(q => q.height && q.from === address && q.nonce === String(p.nonce) && q.id !== p.id);
     const proven = used && await checkSigned(used.id, network)
       .then(c => c.lattice && c.hash && c.keys !== 'changed' && c.payment.from === address && c.payment.nonce === BigInt(p.nonce), () => false);
-    if (proven) continue; // another payment of this account took its counter, so it can never go in (keys the node gave after a key change don't prove it: 1.2.3)
-    keep.push(p); lost.push(p);
+    if (proven && own) continue; // another payment of this account took its counter, so it can never go in (keys the node gave after a key change don't prove it: 1.2.3)
+    if (proven) { // the same, but only by the word of a node on another computer: kept, and the same amount to the same address asks
+      const kept = { ...p, replaced: used.id };
+      keep.push(kept); said.push(kept);
+      changed = true;
+      continue;
+    }
+    keep.push(p);
+    (seen === 'unknown' ? unsure : lost).push(p); // no answer (busy, a timeout) isn't "not there"
   }
-  if (keep.length !== all.length) writeJournal(file, keep);
-  return { waiting, lost };
+  // Asking took a while, and another send from this wallet may have added a payment meanwhile: the list is read again right before
+  // it is written, and only what was decided here changes (1.2.4: before, the older copy went over the newer entry).
+  if (changed || keep.length !== all.length) {
+    const key = p => `${p.network} ${p.id}`, mine = new Set(all.map(key)), kept = new Map(keep.map(p => [key(p), p]));
+    writeJournal(file, readJournal(file).flatMap(p => (kept.has(key(p)) ? [kept.get(key(p))] : mine.has(key(p)) ? [] : [p])));
+  }
+  return { waiting, lost, said, unsure };
 }
 const describe = p => `${money(p.amount)} to ${short(p.to)} (counter ${p.nonce}, payment ${p.id.slice(0, 10)})`;
 // Sends signed bytes, and counts them as sent only if the node names this very payment.
@@ -336,7 +459,7 @@ async function submit(payment) {
 
 // What is on its way. Payments this account sent that aren't in a block yet are in its own list. Payments coming
 // to it aren't in its account yet, so they are picked from the node's list of waiting payments (its newest 100).
-const waitingNow = () => api('payments?limit=100').then(list => list.waiting ?? [], () => []);
+const waitingNow = () => api('payments?limit=100').then(list => (Array.isArray(list.waiting) ? list.waiting : []).filter(p => p && DECIMAL.test(p.amount) && DECIMAL.test(p.fee)), () => []);
 function pending(account, address, waiting = []) {
   const out = (account.payments ?? []).filter(p => !p.height && p.from === address);
   const into = waiting.filter(p => p.to === address && p.from !== address);
@@ -411,9 +534,12 @@ async function showWords(phrase) {
   process.stdout.write('\x1b[?1049h\x1b[H\x1b[2J');
   console.log(`\n${text}\n`);
   const reader = createInterface({ input: process.stdin, output: process.stdout });
-  await reader.question(`  ${light('Press Return once they’re written down.')} `);
-  reader.close();
-  process.stdout.write('\x1b[?1049l');
+  try {
+    await reader.question(`  ${light('Press Return once they’re written down.')} `);
+  } finally { // also on Ctrl+C: the words never stay on the screen (1.2.4)
+    reader.close();
+    process.stdout.write('\x1b[?1049l');
+  }
 }
 
 // A QR code drawn with half blocks, two rows of modules a line, with its quiet border. Dark modules are drawn dark
@@ -476,10 +602,11 @@ async function wholeId(typed) {
   const id = (typed ?? '').toLowerCase().replace(/^0x/, '');
   if (!/^[0-9a-f]{4,64}$/.test(id)) throw new Error(`Write the payment’s id, or at least its first 4 characters: ${RUN_TX} <id>. ${RUN} history lists your payments with theirs.`);
   if (id.length === 64) return id;
-  const found = new Set((await api(`search?q=${id}`)).filter(hit => hit.type === 'payment').map(hit => hit.id));
+  // Only ids that start with what was typed (1.2.4: a lying node could answer with another real payment).
+  const found = new Set((await api(`search?q=${id}`)).filter(hit => hit.type === 'payment' && /^[0-9a-f]{64}$/.test(hit.id) && hit.id.startsWith(id)).map(hit => hit.id));
   // Payments that still wait for a block aren't in the node's search, so look in this wallet's own list too.
   const mine = safely(() => current().wallet.address, null);
-  if (mine) for (const p of (await api(`accounts/${mine}`)).payments ?? []) if (p.id.startsWith(id)) found.add(p.id);
+  if (mine) for (const p of (await readAccount(mine)).payments) if (p.id.startsWith(id)) found.add(p.id);
   if (found.size === 1) return [...found][0];
   throw new Error(found.size ? `More than one payment starts with ${id}. Write a few more characters.` : `No payment starts with ${id}. Check it, or write the whole id (64 characters).`);
 }
@@ -487,6 +614,8 @@ async function wholeId(typed) {
 // Checks both signatures of a payment on this computer, from the signed bytes the node keeps.
 async function checkSigned(id, network) {
   const signed = await api(`signed/${id}`);
+  const text = value => typeof value === 'string';
+  if (!text(signed.payment) || (signed.keys && !(text(signed.keys.lattice) && text(signed.keys.hash)))) throw new Error('The node’s answer isn’t a signed payment. Try another node with --api.');
   const payment = decodePayment(fromHex(signed.payment), network);
   if (payment.id !== id) throw new Error('The node answered with a different payment than the one asked for. Try another node with --api.');
   const own = carried(payment);
@@ -544,7 +673,7 @@ const commands = {
     const status = await nodeStatus();
     const waiting = await waitingNow();
     const rows = await Promise.all(wallets.map(async w => {
-      const account = await api(`accounts/${w.address}`);
+      const account = await readAccount(w.address);
       return { ...w, balance: BigInt(account.balance), spendable: BigInt(account.spendable), ...pending(account, w.address, waiting) };
     }));
     const sum = key => rows.reduce((total, row) => total + row[key], 0n);
@@ -583,7 +712,7 @@ const commands = {
 
   async balance() {
     const { name, wallet: { address } } = current();
-    const account = await api(`accounts/${address}`);
+    const account = await readAccount(address);
     const moving = pending(account, address, await waitingNow());
     const locked = BigInt(account.balance) - BigInt(account.spendable);
     answer({
@@ -613,10 +742,26 @@ const commands = {
     if (to === wallet.address) throw new Error("That's this wallet's own address.");
     // Earlier payments the node doesn't have may still go in. One with this same counter can't go in together with
     // the new one; one with another counter can, so the person decides, knowing that.
-    const { lost } = await earlier(file, network, wallet.address, account);
+    const { lost, said, unsure } = await earlier(file, network, wallet.address, account, prepared.status.height);
     const replaces = lost.filter(p => BigInt(p.nonce) === BigInt(account.nextNonce)), risky = lost.filter(p => !replaces.includes(p));
     if (risky.length && !options.again && (options.yes || !tty || options.json)) {
-      throw new Error(`An earlier payment from this wallet may still go in: ${risky.map(describe).join('; ')}. The node doesn't have it, but it isn't in a block either, and a new payment can make room for it: then both are paid. To send that same payment again (it can only go in once): ${RUN} resend ${risky[0].id.slice(0, 10)}. To send a new payment anyway: add --again. Nothing was sent.`);
+      throw new Error(`An earlier payment from this wallet may still go in: ${risky.map(describe).join('; ')}. ${risky.every(p => p.odd) ? "What the node says about it doesn't fit together" : "The node doesn't have it"}, but it isn't in a block either, and a new payment can make room for it: then both are paid. To send that same payment again (it can only go in once): ${RUN} resend ${risky[0].id.slice(0, 10)}. To send a new payment anyway: add --again. Nothing was sent.`);
+    }
+    // The node didn't answer about an earlier payment (it's busy, or slow): nobody knows if that one went in. With the same
+    // counter only one of the two can go in.
+    const open = unsure.filter(p => BigInt(p.nonce) !== BigInt(account.nextNonce));
+    if (open.length && !options.again && (options.yes || !tty || options.json)) {
+      throw new Error(`The node didn't answer about an earlier payment from this wallet: ${open.map(describe).join('; ')}. So it isn't known whether that one went in. Nothing was sent. Run the same command again in a moment. To send without knowing: add --again.`);
+    }
+    // The same amount to the same address, paid before, and only a node on another computer says it arrived (1.2.4). With the
+    // same counter only one of the two can go in, so that's no second payment.
+    const before = said.filter(p => p.to === to && BigInt(p.nonce) !== BigInt(account.nextNonce));
+    const repeats = before.filter(p => BigInt(p.amount) === amount);
+    const word = p => (p.replaced ? 'replaced by another payment' : p.inBlock ? `in block ${p.inBlock.toLocaleString('en-GB')}` : 'waiting for a block');
+    const meant = options.again || options.repeat;
+    if (repeats.length && !meant && (options.yes || !tty || options.json)) {
+      const p = repeats.at(-1);
+      throw new Error(`This wallet already paid this address the same amount: ${describe(p)}. The node says it is ${word(p)}, but this wallet can't check that. If the payee says nothing came, don't pay again: both could go in. Send the same payment once more instead (it can only go in once): ${RUN} resend ${p.id.slice(0, 10)}, best through another node. If you mean to pay a second time: add --repeat. Nothing was sent.`);
     }
     const fee = chooseFee(FORMS[account.keysStored ? 2 : 1].size, network);
     const left = BigInt(account.spendable) - amount - fee;
@@ -627,7 +772,7 @@ const commands = {
     if (!options.yes) {
       if (!tty || options.json) throw new Error(`send shows the payment and asks before it sends. In a script${options.json ? ', or with --json' : ''}, add --yes.`);
       // An address the chain has never seen is fine for a new wallet, and also what a typing mistake looks like.
-      const fresh = await api(`accounts/${to}`).then(other => !other.count && !BigInt(other.balance), () => false);
+      const fresh = await readAccount(to).then(other => !other.count && !BigInt(other.balance), () => false);
       console.log(walletPanel('SEND', [
         ['From', `${bold(name)}  ${dim(short(wallet.address))}`],
         ['To', bold(to)],
@@ -640,10 +785,13 @@ const commands = {
         ['Valid until', `block ${expires.toLocaleString('en-GB')} ${dim('(about a day)')}`],
         ...replaces.map(p => ['Replaces', dim(`${describe(p)}: same counter, so only one of the two can go in`)]),
         ...risky.map(p => ['Earlier', amber(`${describe(p)} may still go in. Both may be paid.`)]),
+        ...open.map(p => ['Earlier', amber(`${describe(p)}: the node didn’t answer about it. Both may be paid.`)]),
+        ...before.slice(-3).map(p => ['Paid before', (repeats.includes(p) ? amber : dim)(`${describe(p)}, ${word(p)} by the node’s word`)]),
         ['Signed with', `${SIGNATURES} ${dim('(both post-quantum)')}`],
       ]));
       if (risky.length && !options.again) console.log(`\n  ${amber('An earlier payment isn’t in a block and may still go in.')} ${dim(`To send that same one again: ${RUN} resend ${risky[0].id.slice(0, 10)}`)}`);
-      if (!await confirm(`\n  ${risky.length ? 'Send a NEW payment anyway? Both may be paid.' : 'Send it?'} ${dim('[y/N]')} `)) return console.log('  Not sent.');
+      if (repeats.length && !meant) console.log(`\n  ${amber('You already paid this address the same amount.')} ${dim(`Only the node says it arrived. If the payee says nothing came, send that same one again: ${RUN} resend ${repeats.at(-1).id.slice(0, 10)}`)}`);
+      if (!await confirm(`\n  ${risky.length || open.length ? 'Send a NEW payment anyway? Both may be paid.' : repeats.length ? 'Pay a SECOND time? Both may be paid.' : 'Send it?'} ${dim('[y/N]')} `)) return console.log('  Not sent.');
     }
     const keyProblem = keyListProblem(wallet, network, account.generation);
     if (keyProblem) throw new Error(keyProblem);
@@ -653,6 +801,8 @@ const commands = {
     // Once the chain keeps this account's keys, the payment leaves them out and is about 2 KB smaller.
     const from = account.keysStored ? wallet.address : undefined;
     const payment = decodePayment(signPayment(keys, { to, amount, fee, nonce: BigInt(account.nextNonce), from, expires }, network), network);
+    // What was signed pays from this wallet's own address, whatever keys were opened.
+    if (payment.from !== wallet.address) throw new Error('The signed payment doesn’t come from this wallet’s address. Nothing was sent. Check the wallet file.');
     // Written down before it leaves, so it is known even if the answer never comes.
     writeJournal(file, [...readJournal(file), { network: network.name, from: wallet.address, id: payment.id, nonce: String(payment.nonce), expires, to, amount: String(amount), fee: String(fee), hex: toHex(payment.bytes), at: new Date().toISOString() }]);
     const id = await submit(payment);
@@ -689,6 +839,8 @@ const commands = {
     const seen = await api(`payments/${id}`).catch(error => {
       throw error.status === 404 ? new Error(`The node knows no payment with the id ${id}. It may be on another network (--network), or not sent yet.`) : error;
     });
+    // Numbers stay numbers: a node can't put words into the status line (1.2.4).
+    for (const field of ['height', 'confirmations', 'time']) seen[field] = Number.isSafeInteger(seen[field]) ? seen[field] : null;
     const checked = await checkSigned(id, network);
     // What it moved is read from the signed bytes, the ones whose signatures are checked here. Only where it stands
     // (block, confirmations, time) is the node's word, and it says so.
@@ -697,14 +849,18 @@ const commands = {
     const link = explorerLink(id);
     const mine = new Map(store.list().filter(w => w.address).map(w => [w.address, w.name]));
     const who = address => `${address}${mine.has(address) ? `  ${lilac(`(${mine.get(address)})`)}` : ''}`;
-    const mark = (good, name) => (good === null ? amber('not checked: the node gave no keys') : good ? `${green('✓ valid')} ${dim(`${name}, checked on this computer`)}` : red(`✗ NOT valid (${name})`));
+    // Keys the node names after a key change aren't checked against the address (only the sender's own wallet can): then the
+    // signatures are valid for those keys, which isn't proof the account signed it (1.2.4).
+    const nodeKeys = checked.keys === 'changed';
+    const mark = (good, name) => (good === null ? amber('not checked: the node gave no keys') : good && nodeKeys ? `${amber('✓ valid with the keys the node gave')} ${dim(`${name}; those keys aren’t checked against the address`)}` : good ? `${green('✓ valid')} ${dim(`${name}, checked on this computer`)}` : red(`✗ NOT valid (${name})`));
     const keyNote = { carried: 'carried in the payment, and they make the sender’s address', first: 'kept by the chain, and they make the sender’s address', changed: `kept by the chain since the sender’s key change (the node’s word)`, missing: 'the node didn’t give them' }[checked.keys];
     answer({
       id, status: seen.height ? 'confirmed' : 'waiting', height: seen.height, confirmations: seen.confirmations, time: seen.time, statusFrom: 'the node',
       ...(network.settled && { settled: seen.confirmations >= network.settled, settledAt: network.settled }),
       kind: p.kind, from: p.from, to: p.to, amount: plain(p.amount), fee: plain(p.fee), nonce: String(p.nonce), ...(key && { keyGeneration: p.generation }),
       expires: p.expires || null, bytes: p.bytes.length,
-      signatures: { 'ML-DSA-65': checked.lattice, 'SLH-DSA-SHA2-128s': checked.hash, keys: checked.keys },
+      signatures: { 'ML-DSA-65': checked.lattice, 'SLH-DSA-SHA2-128s': checked.hash, keys: checked.keys, keysChecked: checked.keys === 'carried' || checked.keys === 'first' },
+      verdict: checked.lattice === false || checked.hash === false ? 'invalid' : nodeKeys ? 'keys-from-node' : checked.lattice && checked.hash ? 'valid' : 'not-checked',
       ...(differs.length && { nodeDisagrees: differs }),
       ...(link && { explorer: link }),
     }, () => console.log(walletPanel(key ? 'KEY CHANGE' : 'PAYMENT', [
@@ -724,6 +880,9 @@ const commands = {
       ...(link ? [['Explorer', link]] : []),
     ])));
     if (checked.lattice === false || checked.hash === false || differs.length) process.exitCode = 1;
+    // 2: the signatures weren't checked against the address: valid only with keys the node gave, or the
+    // node gave no keys at all.
+    else if (nodeKeys || checked.lattice === null || checked.hash === null) process.exitCode = 2;
   },
 
   // The same signed payment again, byte for byte, from this wallet's own list. It can only go in once, so this is the
@@ -735,6 +894,7 @@ const commands = {
     if (!/^[0-9a-f]{4,64}$/.test(typed)) throw new Error(`Write the payment’s id, or at least its first 4 characters: ${RUN} resend <id>`);
     const found = readJournal(file).filter(p => p.network === network.name && p.from === wallet.address && p.id.startsWith(typed));
     if (found.length !== 1) throw new Error(found.length ? `More than one payment starts with ${typed}. Write a few more characters.` : `This wallet has no payment starting with ${typed} that may still go in.`);
+    if (!found[0].hex) throw new Error(`${describe(found[0])} is an older payment that a node said is ${found[0].inBlock ? `in block ${found[0].inBlock}` : 'replaced by another one'}. Its signed bytes aren't kept any more.`);
     await nodeStatus(network);
     const payment = decodePayment(fromHex(found[0].hex), network);
     const id = await submit(payment).catch(error => { if (/already sent/i.test(error.message)) return payment.id; throw error; });
@@ -743,7 +903,7 @@ const commands = {
 
   async history() {
     const { name, wallet: { address } } = current();
-    const account = await api(`accounts/${address}`);
+    const account = await readAccount(address);
     const list = account.payments ?? [];
     const shown = options.all ? list : list.slice(0, 20);
     const kindOf = p => (p.kind === 'keyChange' ? 'key' : p.from === address && p.to === address ? 'self' : p.from === address ? 'out' : 'in');

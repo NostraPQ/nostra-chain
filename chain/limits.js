@@ -6,7 +6,7 @@ import { isIP, isIPv6 } from 'node:net';
 const CLEAN_EVERY = 60_000; // milliseconds
 
 export class Limits {
-  constructor(now = Date.now, maxSeen = 50_000) {
+  constructor(now = Date.now, maxSeen = 200_000) {
     Object.assign(this, { now, maxSeen, secret: randomBytes(32), cleaned: 0 });
     this.seen = new Map(); // scrambled name -> { times, period }
   }
@@ -18,7 +18,10 @@ export class Limits {
     const key = createHmac('sha256', this.secret).update(name).digest('hex');
     const times = (this.seen.get(key)?.times ?? []).filter(time => now - time < period);
     if (times.length >= most) return null;
-    // Full table: refuse new names instead of forgetting old ones, so nobody can flush their own limit.
+    // Full table: first drop the names whose times have all run out (at once, not after CLEAN_EVERY; before
+    // 1.2.4 a full table refused every new visitor); refuse a new name only if it is still full, so nobody can flush their
+    // own limit.
+    if (!this.seen.has(key) && this.seen.size >= this.maxSeen) this.clean(now, true);
     if (!this.seen.has(key) && this.seen.size >= this.maxSeen) return null;
     const entry = { times: [...times, now], period };
     this.seen.set(key, entry);
@@ -28,8 +31,8 @@ export class Limits {
     };
   }
 
-  clean(now) {
-    if (now - this.cleaned < CLEAN_EVERY) return;
+  clean(now, force = false) {
+    if (!force && now - this.cleaned < CLEAN_EVERY) return;
     this.cleaned = now;
     for (const [key, { times, period }] of this.seen) if (!times.some(time => now - time < period)) this.seen.delete(key);
   }

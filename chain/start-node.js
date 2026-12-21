@@ -13,6 +13,7 @@ import { startNode } from './node.js';
 import { QUICK, SEASON } from './nodes.js';
 import { readPeer } from './peers.js';
 import { readProxy } from './socks.js';
+import { randomxProblem } from './randomx.js';
 import { leaveScreen, splash, startScreen, wantsScreen } from './screen.js';
 import { DEFAULT_NETWORK, maxBlockSizeOf, NETWORKS } from './rules.js';
 import { openWallet, readWallet } from './wallet-file.js';
@@ -44,7 +45,7 @@ try {
     'count-from': { type: 'string' }, // with --count-nodes: time before this moment doesn't count, like 2026-12-10T05:00:00Z
     folder: { type: 'string' }, // where blocks are saved
     mine: { type: 'string' }, // the address that gets the rewards
-    threads: { type: 'string', default: String(Math.max(1, availableParallelism() - 1)) }, // all cores but one
+    threads: { type: 'string', default: String(Math.min(64, Math.max(1, availableParallelism() - 1))) }, // all cores but one, at most 64 (1.2.4: 66+ cores didn't start)
     faucet: { type: 'string' }, // a wallet file whose coins are given away
     site: { type: 'string' }, // a website that may read the API, like https://nostra.sh
     'trust-proxy': { type: 'boolean', default: false }, // the API is behind a web server that writes each visitor's address in X-Forwarded-For
@@ -106,6 +107,13 @@ let folder = null;
 try {
   const network = Object.hasOwn(NETWORKS, values.network) && NETWORKS[values.network];
   if (!network) throw new Error(`--network must be one of: ${Object.keys(NETWORKS).join(', ')}.`);
+  // A system this release has no RandomX addon for follows the chain only until the switch (1.2.4).
+  const rxProblem = network.randomx ? randomxProblem({ hash: Boolean(values.mine) }) : null; // a miner also checks the test vector
+  if (rxProblem) {
+    const at = network.randomx.from.toLocaleString('en-GB');
+    if (values.mine) throw new Error(`${rxProblem}\nFrom block ${at} blocks are mined with RandomX, so mining doesn't start on this system. A node without mining follows the chain until block ${at}.`);
+    console.error(`Warning: ${rxProblem}\nThis node follows the chain only until block ${at}, where RandomX starts.`);
+  }
   await offerWallet(values.network);
   if (values.mine) {
     try {
@@ -156,7 +164,7 @@ try {
     maxInbound,
     mine: values.mine,
     reward: values.reward,
-    countNodes: values['count-nodes'] && { ...(values.network === 'testnet' ? SEASON : QUICK), from: countFrom },
+    countNodes: values['count-nodes'] && { ...(values.network === 'local' ? QUICK : SEASON), from: countFrom }, // QUICK only for trying it on one computer (1.2.4)
     faucet: values.faucet && await openWallet(values.faucet),
     site: values.site,
     trustProxy: values['trust-proxy'],
