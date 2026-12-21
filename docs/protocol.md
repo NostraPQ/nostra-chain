@@ -1,4 +1,4 @@
-# Nostra protocol (version 1, release 1.2.4)
+# Nostra protocol (version 1, release 1.2.5)
 
 The consensus rules of the Nostra chain, as built in `chain/`. Every node must follow these exactly; a node that
 follows different rules is on a different chain. Where this text and the code disagree, the code (`chain/rules.js`,
@@ -435,8 +435,9 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   node whose hello has the mark and a level of 1 or more. The first `about` on a connection counts, later ones are
   ignored, and one of another size gets the sender dropped. Nothing in it is signed.
 - **Node count (a node started with `--count-nodes`):** about every 10 minutes it asks each node that announced a
-  reward address for one block, picked at random from its best chain at least `maxReorg` blocks under the tip (6 on the testnet, 30 on the mainnet), and compares
-  the answer with its own copy. Each minute it adds a minute to every address whose node was connected at both ends
+  reward address for one block (from 1.2.5 three at once), picked at random from its best chain at least `maxReorg` blocks under the tip (6 on the testnet, 30 on the mainnet), and compares
+  the answer with its own copy. From 1.2.5 the answers must come within 5 seconds, plus one for each 100 KB asked for, 20 at most. Until
+  then the counting node answers no block request from the checked node or its home, and sends nobody the blocks it asks for. Each minute it adds a minute to every address whose node was connected at both ends
   of it, reports as much chain work as this node (3 blocks of slack) and passed its last check. One IPv4 address or
   IPv6 /56 counts for one reward address at a time, the first that connected; from 1.2.4 all onion visitors together
   count as one. An address gets a line after 10
@@ -445,7 +446,12 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   `--count-from <time>` no time before that moment counts and no address gets a line before it.
 - **Payments from nodes:** at most 20 a second from one node (a burst of 200 is allowed), the rest ignored. A payment
   whose signatures fail is remembered by the hash of all its bytes, so a repeat costs no new check (the memory is
-  cleared when the chain changes). A node that sends 5 payments with bad signatures is banned for a day. From 1.1.0, a node that
+  cleared when the chain changes). Up to 1.2.4 a node that sent 5 payments with bad signatures
+  was banned for a day. From 1.2.5 this depends on the payment and on the node's chain. A payment that carries its own keys has no excuse: a
+  bad signature on it bans at once. Nobody is banned for one that names only the
+  address, which an honest node on another block can pass on: a node that isn't ahead of this one is let go after 20 in an hour, and its home waits 10 minutes; a node
+  on another tip gets 20 failed checks in 10 minutes, and past that its payments are dropped unchecked; an onion visitor at exactly
+  this node's work is let go after 5. From 1.1.0, a node that
   sends a bridge item no honest node would send (bad signatures, an amount outside the limits) is banned for a day at once;
   one that is only too early or too late is ignored.
 - **API:** request bodies at most 256 KB (from 1.1.0, so a bridge item fits); per visitor and minute: 60 payments, key changes or bridge items, 120 work requests, 20 work
