@@ -1,4 +1,4 @@
-# Nostra 1.2.4
+# Nostra 1.2.5
 
 Nostra's own proof-of-work blockchain: blocks of up to 4 MB every 60 seconds, scrypt mining up to block 17,179 and RandomX from block 17,180, and two post-quantum
 signatures (ML-DSA-65 and SLH-DSA-SHA2-128s) on every payment. This release runs the mainnet, which started at
