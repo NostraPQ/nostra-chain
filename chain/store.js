@@ -4,7 +4,7 @@
 // Each record is: length 4 | SHA-256 of the block 32 | block
 import { createHash } from 'node:crypto';
 import { closeSync, fdatasyncSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const HEAD = 36;
 const LONGEST_RECORD = 16_000_000; // bytes. No network has bigger blocks, so a longer length means a damaged file
@@ -82,7 +82,8 @@ function takeLock(lock) {
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     if (isRunning(Number(readFileSync(lock, 'utf8')))) {
-      throw new Error("Another node is already using this folder. If you're sure it isn't, delete the file called lock.");
+      const id = readFileSync(lock, 'utf8').trim();
+      throw new Error(`Another node is already using this folder (process ${id}): ${dirname(lock)}\nStop that one first, or give this one a folder of its own with --folder. Only if process ${id} isn't a Nostra node, delete the file ${lock}`);
     }
     writeFileSync(lock, String(process.pid));
   }

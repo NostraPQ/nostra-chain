@@ -21,6 +21,9 @@ export const FEATURES = { keyChange: true, keysOnce: true };
 const MAX_LISTED = 50; // newest payments shown for an account
 const MAX_SENT = 60; // payments and key changes one visitor may send in a minute
 const MAX_RANGE = 35 * 24 * 60 * 60; // seconds one leaderboard may cover
+// The routes that read something after their name, like /api/blocks/12. After any other name nothing may follow (1.2.5: it was ignored, so
+// /api/status/height answered the whole status).
+const WITH_KEY = new Set(['GET bridge', 'GET blocks', 'GET charts', 'GET signed', 'GET payments', 'GET accounts']);
 const LOCAL_PAGE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)));
@@ -121,7 +124,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
   const page = query => [number(query.get('page'), 1, 1e6) - 1, number(query.get('limit'), 20, 100)];
   const number = (value, fallback, max) => {
     if (value === null) return fallback;
-    if (!/^\d{1,10}$/.test(value) || Number(value) < 1) throw new Problem(400, 'This needs a whole number above zero.');
+    if (!/^\d+$/.test(value) || Number(value) < 1) throw new Problem(400, 'This needs a whole number above zero.');
     return Math.min(Number(value), max);
   };
 
@@ -145,6 +148,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       nodeKey: peers.key?.id ?? null, // names this node on protected links: another node can be told to expect it (--peer address#key)
       sync: { work: String(chain.tip.work), best: String(peers.knownWork > chain.tip.work ? peers.knownWork : chain.tip.work), ...networkHeight(peers.newestKnown, Math.floor(Date.now() / 1000), chain.network.blockSeconds), pace: pace() }, // how far a sync has come; from 1.2.2 the network's height (estimated until `exact`) and blocks a minute here
       synced: chain.synced() && !peers.behind(), // false while this node still has blocks to fetch, however long that takes, or after a while with no other node
+      catchingUp: peers.holding || !chain.synced(), // from 1.2.5: still loading the chain, its newest block is old, or a header it checked itself proves more blocks. Unlike `synced`, another node's word alone can't bring this about, only make it last up to 10 minutes after a start (CATCH_UP in peers.js)
       miningPaused: Boolean(paused()), // true on a public network while this node has no other node to talk to, or is still loading the chain
       loading: paused() === 'loading', // true while mining waits for the chain to be complete (node.js `paused`)
       waiting: queue.size,
@@ -241,7 +245,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
     // The span after the path (/api/charts/week) or, from 1.2.3, as ?span=week (before, it was ignored).
     'GET charts': (key, query) => {
       const span = key ?? query.get('span') ?? 'day';
-      if (!['day', 'week', 'all'].includes(span)) throw new Problem(404, 'Choose day, week or all.');
+      if (!['day', 'week', 'all'].includes(span)) throw new Problem(400, 'Choose day, week or all.');
       return stats.charts(span);
     },
     'GET search': (key, query, request) => {
@@ -383,13 +387,15 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       if (!trustProxy && !hostAllowed(request.headers.host, site)) throw new Problem(421, "This node's API answers only to localhost, 127.0.0.1 or [::1]. Behind a web server, start the node with --trust-proxy.");
       const { pathname, searchParams } = new URL(request.url, `http://${HOST}`);
       const [, api, name, key, ...rest] = pathname.split('/');
-      const route = Object.hasOwn(routes, `${request.method} ${name}`) && routes[`${request.method} ${name}`];
+      const asked = `${request.method === 'HEAD' ? 'GET' : request.method} ${name}`; // HEAD: as GET, and Node.js sends no body (1.2.5)
+      const route = Object.hasOwn(routes, asked) && routes[asked];
       if (request.method === 'OPTIONS') answer = {};
-      else if (api !== 'api' || !route || rest.length) throw new Problem(404, "This address doesn't exist.");
+      else if (api !== 'api' || !route || rest.length || (key && !WITH_KEY.has(asked))) throw new Problem(404, "This address doesn't exist.");
       else answer = await route(key, searchParams, request);
     } catch (error) {
       code = error instanceof Problem ? error.code : error instanceof TooMany ? 429 : error instanceof Refused ? 400 : 500;
-      answer = { error: code === 500 ? 'Something went wrong in the node.' : error.message };
+      // `held` (from 1.2.5): not in the queue yet, but this node keeps the payment and puts it in when its turn comes.
+      answer = { error: code === 500 ? 'Something went wrong in the node.' : error.message, ...(error.held && { held: true }) };
     }
     const { origin } = request.headers;
     if (LOCAL_PAGE.test(origin) || (site && origin === site)) {

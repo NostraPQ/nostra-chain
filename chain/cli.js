@@ -1,5 +1,6 @@
 // Words for the command line: --help, the startup banner, the plain status line and the first-run guide.
 // Printing only. Nothing here touches the chain. Colour comes from style.js, so NO_COLOR is respected.
+import { NODE_OPTIONS, optionLines } from './options.js';
 import { bold, dim, light, lilac } from './style.js';
 
 // What kind of network this is, for the words: 'main' has real coins, 'rehearsal' has mainnet's rules and test coins.
@@ -10,11 +11,10 @@ const ABOUT = {
   rehearsal: network => `for the ${network.title} (test coins)`,
   main: () => 'for the Nostra mainnet',
 };
-const seedText = seeds => (seeds?.length > 1 ? 'the network\'s seed nodes' : seeds?.length ? seeds[0] : 'none');
-const otherNetworks = key => (key === 'testnet' ? 'or local for one computer' : 'testnet, or local');
 
-// The --help text for a release whose default network is `network`, known by the short name `key` (rules.js).
-export const help = (network, key = 'testnet') => `Nostra miner and node, ${ABOUT[kindOf(network)](network)}.
+const rows = lines => lines.map(([name, what]) => `  ${name.padEnd(24)}${what}`).join('\n');
+// The --help text for `network`. `def`: the short name of the release's default network (rules.js). The options come from options.js.
+export const help = (network, def = 'testnet') => `Nostra miner and node, ${ABOUT[kindOf(network)](network)}.
 
 Commands
   nostra mine [0x...]     mine ${coinOf(network)} to an address, or to your wallet
@@ -27,22 +27,15 @@ Commands
   nostra version          show the installed version
   nostra update           update to the newest release (--check: only say if
                           there is one). Your chain and your wallet are kept
-  nostra help             show this text
+  nostra help [command]   this text, or one command's own help
 
 Options for mine and node
-  --threads <n>           mining threads (default: all cores but one)
-  --plain                 log lines and a status line, no live screen
-  --public                let other nodes connect in (open port ${network.port})
-  --proxy <url>           Veil mode, through Tor: socks5h://127.0.0.1:9050
-  --places <n>            how many nodes may connect in (default 64)
-  --fill <MB>             how full this node mines its blocks (default 1)
-${kindOf(network) === 'test' ? '  --reward <0x...>        announce an address for node rewards\n' : ''}  --peer <host:port>      a node to join (default: ${seedText(network.seeds)})
-  --port <n>              port for other nodes (default ${network.port})
-  --api <n>               local API port (default ${network.api})
-  --folder <path>         where blocks are saved
-  --network <name>        ${key} (default), ${otherNetworks(key)}
+${rows(optionLines(NODE_OPTIONS, { on: network, key: def }))}
   --help, -h              show this text
   --version, -v           show the version
+
+More options
+${rows(optionLines(NODE_OPTIONS, { on: network, key: def, rare: true }))}
 
 Examples
   nostra wallet new
@@ -130,17 +123,6 @@ export const guide = network => `First run: this will make a wallet for your ${c
   - You will see your 24 backup words once. Write them down and keep them private.
   - ${kindOf(network) === 'main' ? 'These coins are real. Nobody can reset the password or bring the words back for you.' : 'Treat the wallet like a real one: keep the words and password safe.'}`;
 
-// The messages for a wrong command line, each with the fix.
-export function optionProblem(error) {
-  const text = String(error.message ?? error);
-  const unknown = text.match(/Unknown option '([^']+)'/);
-  if (unknown) return `nostra doesn't know the option ${unknown[1]}. Run with --help to see the options.`;
-  const missing = text.match(/Option '([^']+)' argument missing/);
-  if (missing) return `The option ${missing[1].replace(/ <.*$/, '')} needs a value after it. Run with --help for examples.`;
-  if (/Unexpected argument|positional/i.test(text)) return `${text.replace(/\.$/, '')}. To mine to an address use: nostra mine 0x... (see --help).`;
-  return text;
-}
-
 // The words after the options: at most one, an address to mine to. `nostra mine --threads 1 0x...` works as well as
 // `nostra mine 0x... --threads 1`. A node started with `nostra node` doesn't mine, so it takes none.
 // `nostra mine` with no address and no terminal to ask on (a service, a script): the node runs without mining, and
@@ -152,7 +134,7 @@ export const noMiningHint = hasWallet => hasWallet
 export function addressFrom(positionals, { mine, command } = {}) {
   if (!positionals.length) return mine;
   const [word, ...rest] = positionals;
-  if (command === 'node') throw new Error(`nostra node doesn't mine, so it takes no address (${short(word)}).\nTo mine, use: nostra mine <address>`);
+  if (command === 'node') throw new Error(`nostra node doesn't mine, so it takes no address (${short(word)}). To mine, use: nostra mine <address>`);
   if (rest.length || mine) throw new Error(`Give one address to mine to, not ${positionals.length + (mine ? 1 : 0)}. See --help.`);
   if (!/^0x/i.test(word)) throw new Error(`nostra doesn't know "${word}". To mine to an address use: nostra mine 0x... (see --help).`);
   return word;

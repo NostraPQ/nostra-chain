@@ -2,11 +2,10 @@
 // The only secret it ever shows is the 24 backup words, and only when you ask for them. See README.md for examples.
 // Every payment is signed here with two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s, and only the
 // signed payment goes to the node.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { parseArgs } from 'node:util';
 import { exportBackup, suggestPassword } from './backup.js';
 import { decodeAddress } from './address.js';
 import { fromHex, toHex } from './bytes.js';
@@ -14,10 +13,11 @@ import { addressOf, carried, checkHash, checkLattice, createKeys, decodePayment,
 import { addressFor, entropyToPhrase, keysFor, newEntropy, phraseToEntropy } from './phrase.js';
 import { qrMatrix } from './qr.js';
 import { believableHeight, plannedHeight } from './believable.js';
+import { keyOf, networkOf, optionLines, printed, readOptions, settle, startNode, WALLET_COMMANDS, WALLET_OPTIONS } from './options.js';
 import { COIN, DEFAULT_NETWORK, expiryFrom, minFee, NETWORKS } from './rules.js';
 import { amber, bold, colours, dim, green, light, lilac, pad, panel, parseClean, red, table } from './style.js';
 import { isVault, lockVault, openVault, passwordProblem } from './vault.js';
-import { askHidden, askPassword, checkOwn, isChecked, keyListProblem, markChecked, openWallet, ownPublicKeys, readWallet, saveWallet } from './wallet-file.js';
+import { askHidden, askLine, askPassword, checkOwn, isChecked, keyListProblem, markChecked, openWallet, ownPublicKeys, readWallet, saveWallet } from './wallet-file.js';
 import { MAIN, nameProblem, walletStore } from './wallet-store.js';
 
 const LAUNCHED = Boolean(process.env.NOSTRA_LAUNCHER); // started as `nostra wallet …`
@@ -29,85 +29,59 @@ const EXPLORER = { mainnet: 'https://explorer.nostra.sh', testnet: 'https://test
 const MAIN_FILE = process.env.NOSTRA_WALLET ?? 'wallet.json';
 const store = walletStore({ mainFile: MAIN_FILE, folder: process.env.NOSTRA_WALLETS || undefined });
 
-const GROUPS = [
-  ['YOUR WALLETS', [
-    ['list', 'every wallet on this computer'],
-    ['overview', 'every wallet with its balance'],
-    ['new', 'make a wallet, with 24 backup words'],
-    ['create --name <name>', 'make another wallet, with a name'],
-    ['restore', 'bring a wallet back from its 24 words'],
-    ['use <name>', 'choose the default wallet'],
-  ]],
-  ['PAYMENTS', [
-    ['balance', 'what you have and can spend now'],
-    ['address', 'show your address'],
-    ['receive [amount]', 'your address, with a QR code to scan'],
-    ['send <address> <amount>', 'pay someone, after a check'],
-    ['history', 'payments in and out (--all: every one)'],
-    ['tx <id>', 'one payment, both signatures checked'],
-    ['resend <id>', 'send a lost payment again, same bytes'],
-  ]],
-  ['SAFETY', [
-    ['export-backup [file]', 'a locked copy of the wallet file'],
-    ['export-backup --words', 'show the 24 backup words'],
-    ['change-keys', 'new keys for the same address'],
-  ]],
-];
-const NAMES = ['help', 'pay', 'transfer', 'create', ...GROUPS.flatMap(([, rows]) => rows.map(([name]) => name.split(' ')[0]))];
+// Everything below about commands and options comes from one table (options.js).
+const NAMES = Object.keys(WALLET_COMMANDS);
 const HELP = () => [
-  ...GROUPS.map(([title, rows]) => `${panel(title, rows.map(([name, what]) => [`${RUN} ${name}`, what]), 80)}\n`),
-  panel('OPTIONS', [
-    ['--wallet <name>', `which wallet (now ${safely(() => store.default(), MAIN)}). Short: -w`],
-    ['--file <file>', 'a wallet file anywhere, by its path'],
-    ['--api <where>', `your node’s API port (${NETWORKS[DEFAULT_NETWORK].api}), an https address${DEFAULT_NETWORK === 'testnet' ? ', or public' : ''}`],
-    ['--fee <amount>', 'normally the lowest for the payment’s size'],
-    ['--yes', 'send without asking, for scripts'],
-    ['--repeat', 'send: the same amount again, on purpose'],
-    ['--again', 'send though an older payment may go in'],
-    ['--wait, --no-wait', 'send: watch until it’s in a block, or don’t'],
-    ['--json', 'answers as JSON, for scripts'],
-    ['--network', `${DEFAULT_NETWORK === 'testnet' ? 'testnet' : `${DEFAULT_NETWORK}, testnet`}, or local for practice on one computer`],
-  ], 80),
+  ...[...new Set(Object.values(WALLET_COMMANDS).map(c => c.group).filter(Boolean))].map(title => `${panel(title, Object.entries(WALLET_COMMANDS).filter(([, c]) => c.group === title)
+    .flatMap(([name, c]) => [[`${RUN} ${name}${c.args ? ` ${c.args}` : ''}`, c.what], ...(name === 'export-backup' ? [[`${RUN} export-backup --words`, 'show the 24 backup words']] : [])]), 80)}\n`),
+  panel('OPTIONS', optionLines(WALLET_OPTIONS, { on: NETWORKS[options.network] ?? NETWORKS[DEFAULT_NETWORK] })
+    .map(([name, what]) => [name, name.startsWith('--wallet') ? `which wallet (now ${safely(() => store.default(), MAIN)}). Short: -w` : what]), 80),
   '',
+  `  ${dim(`Help for one command: ${RUN} send --help`)}`,
   `  ${dim('Payments are signed on this computer with two post-quantum signatures:')}`,
   `  ${dim(`${SIGNATURES}.`)}`,
 ].join('\n');
+// One command's own help: how it is written, and the options it takes.
+const helpOf = name => {
+  const c = WALLET_COMMANDS[name], lines = optionLines(WALLET_OPTIONS, { on: NETWORKS[options.network] ?? NETWORKS[DEFAULT_NETWORK], only: (key, o) => c.options?.includes(key) || o.all });
+  const own = lines.filter(([line]) => c.options?.includes(/^--([a-z-]+)/.exec(line)[1])), all = lines.filter(line => !own.includes(line));
+  const row = ([line, what]) => `  ${line.padEnd(22)}${what}`;
+  return [`${started(name)}: ${c.what}`, '', `  ${started(name)}${c.args ? ` ${c.args}` : ''}`, ...(own.length ? ['', ...own.map(row)] : []), '', 'For every wallet command', ...all.map(row), ...(c.more ? ['', ...c.more] : [])].join('\n');
+};
 function safely(work, otherwise) { try { return work(); } catch { return otherwise; } }
 
 // --- What was typed -------------------------------------------------------------------------------------------------
-function readArgs() {
-  try {
-    return parseArgs({
-      allowPositionals: true,
-      options: {
-        wallet: { type: 'string', short: 'w' }, // a wallet's name: see wallet-store.js
-        name: { type: 'string' }, // new, create and restore: the new wallet's name
-        file: { type: 'string' }, // a wallet file by its path, instead of a name
-        api: { type: 'string', default: process.env.NOSTRA_API }, // a port, an address, or "public"; see findApi below
-        network: { type: 'string', default: DEFAULT_NETWORK }, // or local, for trying things on one computer
-        fee: { type: 'string' }, // normally the lowest fee for the payment's size
-        yes: { type: 'boolean', default: false }, // send without asking first, for scripts
-        repeat: { type: 'boolean', default: false }, // send: the same amount to the same address again (1.2.4). `again` covers it too
-        again: { type: 'boolean', default: false }, // send: a new payment while an earlier one may still go in
-        wait: { type: 'boolean', default: false }, // send: watch until the payment is in a block (the usual in a terminal)
-        'no-wait': { type: 'boolean', default: false }, // send: don't
-        json: { type: 'boolean', default: false }, // answers as JSON
-        words: { type: 'boolean', default: false }, // export-backup: show the 24 words
-        all: { type: 'boolean', default: false }, // history: every payment the node lists
-        help: { type: 'boolean', short: 'h', default: false }, // the same as the help command
-      },
-    });
-  } catch (error) {
-    // A wrong option: one line with the fix, never a stack trace.
-    const text = String(error.message ?? error);
-    const unknown = text.match(/Unknown option '([^']+)'/), missing = text.match(/Option '([^' ]+)[^']*' argument missing/);
-    console.error(unknown ? `${RUN} doesn't know the option ${unknown[1]}.\nRun ${RUN} help to see the options.`
-      : missing ? `The option ${missing[1].replace(/,$/, '')} needs a value after it, like --fee 0.002. Run ${RUN} help for examples.` : text);
-    process.exit(1);
+const argv = process.argv.slice(2);
+const started = name => (name === 'tx' ? RUN_TX : name ? `${RUN} ${name}` : RUN);
+const wantsJson = argv.includes('--json');
+const refuse = message => { console.error(wantsJson ? JSON.stringify({ error: message }) : message); process.exit(1); };
+let read;
+try {
+  read = readOptions(WALLET_OPTIONS, argv, started(Object.hasOwn(WALLET_COMMANDS, argv[0] ?? '') ? argv[0] : null));
+  // A command takes only the options it uses, and only the words it needs (1.2.5: `send --name savings` paid from the main wallet,
+  // and `send <address> 1 500` sent 1).
+  const [name, ...rest] = read.positionals, c = Object.hasOwn(WALLET_COMMANDS, name ?? '') ? WALLET_COMMANDS[name] : null;
+  if (c && !read.values.help) {
+    for (const key of read.given) {
+      if (key === 'help' || WALLET_OPTIONS[key].all || c.options?.includes(key)) continue;
+      if (key === 'name') throw new Error(`--name is only for a new wallet. To use a wallet you have, write --wallet ${read.values.name}.`);
+      throw new Error(`${started(name)} doesn't use --${key}. See ${started(name)} --help.`);
+    }
+    // Only a number after an amount is shown again: another word can be a password or the 24 words, which don't belong in a log.
+    if (rest.length > (c.max ?? 0)) throw new Error(`${started(name)} has a word too many${!rest[c.max ?? 0] || (c.args?.includes('amount') && /^[\d.,]{1,20}$/.test(rest[c.max ?? 0])) ? `: "${rest[c.max ?? 0]}"` : ''}. ${c.extra ? `${c.extra} ` : ''}See ${started(name)} --help.`);
   }
+  read.values = settle(WALLET_OPTIONS, read.values);
+} catch (error) {
+  refuse(error.message);
 }
-const { values: options, positionals: [typed, ...words] } = readArgs();
+const { values: options, positionals: [typed, ...words] } = read;
+const typedApi = options.api; // what was typed, for the commands this one prints
+options.api ??= process.env.NOSTRA_API || undefined;
 const command = options.help ? 'help' : typed;
+const about = options.help ? typed : words[0]; // help: which command
+// Commands for people to run next, on the same network, node and wallet as this one.
+const nextTx = id => printed(`${RUN_TX} ${String(id).slice(0, 10)}`, { network: options.network, api: typedApi, file: options.file, wallet: options.wallet }); // the wallet too: a payment that waits is found in its own list
+const nextOf = (what, wallet = options.wallet) => printed(`${RUN} ${what}`, { network: options.network, api: typedApi, file: options.file, wallet });
 const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 // Every panel ends with the network's tag, such as TESTNET, so the amounts don't need to say it.
 const walletPanel = (title, rows) => panel(title, rows, undefined, options.network);
@@ -149,11 +123,11 @@ function making() {
 }
 
 // --- Amounts and addresses ------------------------------------------------------------------------------------------
-function toUnits(amount) {
+function toUnits(amount, isFee = false) {
   const match = /^(\d{1,11})(?:\.(\d{1,8}))?$/.exec(amount ?? '');
-  if (!match) throw new Error('Write the amount like 5 or 0.25, with at most 8 digits after the point.');
+  if (!match) throw new Error(`Write the ${isFee ? 'fee like 0.002' : 'amount like 5 or 0.25'}, with at most 8 digits after the point.`);
   const units = BigInt(match[1]) * COIN + BigInt((match[2] ?? '').padEnd(8, '0'));
-  if (!units) throw new Error('The amount must be more than 0.');
+  if (!units && !isFee) throw new Error('The amount must be more than 0.'); // a fee of 0 is answered with the lowest one (chooseFee)
   return units;
 }
 const toCoins = units => {
@@ -166,7 +140,9 @@ const short = address => `${address.slice(0, 8)}…${address.slice(-4)}`;
 const when = time => (time ? new Date(time * 1000).toISOString().slice(0, 16).replace('T', ' ') : 'waiting');
 const many = (count, word) => `${count.toLocaleString('en-GB')} ${word}${count === 1 ? '' : 's'}`;
 
-// An address, or a payment link from a QR code (nostra:0x…?amount=1.5).
+// An address, or a payment link from a QR code (nostra:0x…?network=testnet&amount=1.5). The same address is good on every network, so a
+// link that names one is paid only there (1.2.5: before, a link for testnet N was paid with real ones). An older link names none. The
+// network comes first: a terminal cuts a link without quotes at the "&", and then only the amount is missing.
 function readRecipient(input) {
   const link = /^(?:web\+)?nostra:(?:\/\/)?(0x[0-9a-f]{64})(?:\?(.*))?$/.exec(input ?? '');
   const address = link ? link[1] : input;
@@ -177,7 +153,16 @@ function readRecipient(input) {
     if (/^0x[0-9a-fA-F]{64}$/.test(address ?? '')) throw new Error("That isn't a Nostra address: write it in small letters (0–9 and a–f), exactly as the wallet shows it.");
     throw new Error("That isn't a Nostra address. It starts with 0x and has 64 more characters (0–9 and a–f).");
   }
-  return { address, amount: link ? new URLSearchParams(link[2] ?? '').get('amount') : null };
+  const asks = new URLSearchParams(link?.[2] ?? ''), on = asks.get('network'), keys = [...asks.keys()];
+  // Some terminals cut a link at the "&" or the "=", Windows even in quotes. What is left must not be read as a link that names no network.
+  if (link && (link[2] === '' || on === '' || asks.get('amount') === '')) throw new Error('This link was cut off on its way here. Write the address and the amount as two words instead, and --network for its network. Nothing was sent.');
+  const plainly = key => key.toLowerCase().replace(/^amp;/, '');
+  if (keys.some((key, i) => ['network', 'amount'].includes(plainly(key)) && (key !== plainly(key) || keys.indexOf(key) !== i))) throw new Error('This link isn’t written the way a payment link is. Ask for a new one, or write the address and the amount as two words. Nothing was sent.');
+  if (on !== null && on !== options.network) {
+    const known = Object.hasOwn(NETWORKS, on);
+    throw new Error(`This link asks for a payment on ${known ? `the ${on}` : 'a network this wallet doesn’t know'}, and this command is for the ${options.network}. Nothing was sent.${known ? ` To pay it there, add --network ${on}.` : ''}`);
+  }
+  return { address, amount: asks.get('amount') };
 }
 
 // --- The node -------------------------------------------------------------------------------------------------------
@@ -193,13 +178,14 @@ async function findApi() {
   if (base) return base;
   const asked = options.api;
   if (asked) {
+    if (/^\d+$/.test(asked) && !(Number(asked) >= 1 && Number(asked) <= 65535)) throw new Error('--api: a port is a number from 1 to 65535.');
     if (/^\d{1,5}$/.test(asked)) return (base = `http://127.0.0.1:${asked}/api`);
     if (asked === 'public') {
       if (options.network !== 'testnet') throw new Error('--api public is the testnet\'s public API. For this network, give your own node\'s port or an https address.');
       return (base = PUBLIC_API);
     }
     let url;
-    try { url = new URL(asked); } catch { throw new Error('--api takes a port (4310), an address (https://wallet.nostra.sh/api) or the word public.'); }
+    try { url = new URL(asked); } catch { throw new Error(`--api takes a port (${theNetwork().api}) or an https address${options.network === 'testnet' ? ' (https://wallet.nostra.sh/api), or the word public' : ''}.`); }
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOCAL_HOSTS.includes(url.hostname))) throw new Error('--api: use an https address. Plain http is only for a node on this computer.');
     return (base = asked.replace(/\/+$/, ''));
   }
@@ -208,7 +194,7 @@ async function findApi() {
   const here = `http://127.0.0.1:${port}/api`;
   const local = await fetch(`${here}/status`, { signal: AbortSignal.timeout(1500) }).then(r => (r.ok ? r.json() : null), () => null);
   if (local && (local.synced !== false || options.network !== 'testnet')) return (base = here);
-  if (options.network !== 'testnet') throw new Error(`No node answers on port ${port}. Start one first (nostra node, or nostra mine), or choose another with --api.`);
+  if (options.network !== 'testnet') throw new Error(`No node answers on port ${port}. Start one first (${startNode(options.network)}), or choose another with --api.`);
   console.error(`${local ? `The node on this computer is still catching up (block ${local.height})` : 'No node on this computer'}, so this asks the public testnet API (wallet.nostra.sh). Your keys stay here.`);
   return (base = PUBLIC_API);
 }
@@ -254,38 +240,66 @@ async function readAccount(address) {
     payments: list.map(numbers), lastSent: numbers(account.lastSent) ?? null };
 }
 
+// Errors from before a connection stood: nothing left this computer.
+const notSent = error => ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(error.cause?.code);
 // One question to the node. Problems come back in plain words, with `status` when the node itself said no.
 async function api(path, body) {
   const at = await findApi(), own = at.startsWith('http://');
-  const response = await fetch(`${at}/${path}`, { ...(body && { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), signal: AbortSignal.timeout(20_000) })
-    .catch(() => { throw new Error(own ? `No node answers at ${at}. Start one first (nostra node, or nostra mine), or choose another with --api.` : `${new URL(at).host} doesn’t answer. Check the internet connection, or choose a node with --api.`); });
-  const text = await capped(response, new URL(at).host);
+  const ask = () => fetch(`${at}/${path}`, { ...(body && { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), signal: AbortSignal.timeout(20_000) });
+  // Signing keeps this program busy for seconds, on a slow computer for longer than a node keeps an idle connection open (5 s).
+  // So before something is sent, what happened to the connection meanwhile is looked at, and if it broke anyway the same bytes go
+  // once more: the same payment or key change can only go in once (1.2.5: before, every send failed on such a computer, with
+  // "no node answers").
+  if (body) await new Promise(done => setTimeout(done, 20));
+  // `retried`: the bytes went out twice, so "already sent" can be about the first time. `maybe`: they may have arrived, though no answer
+  // came back that says so (a timeout, a connection that broke, a server's error page).
+  let retried = false, maybe = Boolean(body);
+  const response = await ask().catch(error => { if (error.name === 'TimeoutError') throw error; retried = !notSent(error); return ask(); })
+    .catch(error => { if (!retried && notSent(error)) maybe = false; throw Object.assign(new Error(own ? `No node answers at ${at}. Start one first (${startNode(options.network)}), or choose another with --api.` : `${new URL(at).host} doesn’t answer. Check the internet connection, or choose a node with --api.`), { noAnswer: true, maybe }); });
+  const text = await capped(response, new URL(at).host).catch(error => { throw Object.assign(error, { noAnswer: true, maybe }); });
   const answered = safely(() => parseClean(text), null); // no control characters from the node (1.2.4)
   if (!response.ok || !answered || typeof answered !== 'object') {
+    // A website, or a node's address without /api at its end (1.2.5: it said "answered 200. Try again in a moment.").
+    const noApi = !new URL(at).pathname.endsWith('/api') && (response.ok || (response.status === 404 && [undefined, "This address doesn't exist."].includes(answered?.error)));
+    if (noApi || response.ok) throw Object.assign(new Error(noApi ? `${at} isn't a node's API. Add /api at the end: --api ${at}/api` : `${at} answered, but not as a Nostra node does. Choose another node with --api.`), { status: response.status, maybe: maybe && response.ok });
     // A node on another computer's own words are shown as its words, cut short (1.2.4).
     const theirs = text => (own ? text : `The node at ${new URL(at).host} said: “${String(text).slice(0, 200)}”`);
-    const said = response.status === 429 ? `${answered?.error ? theirs(answered.error) : 'The node is asked too often.'} Nothing was sent.` : answered?.error ? theirs(answered.error) : `${new URL(at).host} answered ${response.status}. Try again in a moment.`;
-    throw Object.assign(new Error(said), { status: response.status });
+    const said = response.status === 429 ? `${answered?.error ? theirs(answered.error) : 'The node is asked too often.'}${body && !own ? '' : ' Nothing was sent.'}` : answered?.error ? theirs(answered.error) : `${new URL(at).host} answered ${response.status}. Try again in a moment.`;
+    // 429 and 503 come before the node looks at the payment: this try didn't go in. A first one that broke may have.
+    const turnedAway = [429, 503].includes(response.status);
+    throw Object.assign(new Error(said), { status: response.status, noAnswer: turnedAway || response.status >= 500, retried, maybe: maybe && (turnedAway ? retried : response.status >= 500), held: answered?.held === true || /It is held for up to/.test(answered?.error) });
   }
   return answered;
 }
-const theNetwork = () => {
-  const network = Object.hasOwn(NETWORKS, options.network) && NETWORKS[options.network];
-  if (!network) throw new Error(`--network must be one of: ${Object.keys(NETWORKS).join(', ')}.`);
-  return network;
-};
+const theNetwork = () => networkOf(options.network);
 // Checks the node is on the network this wallet signs for. A payment signed for one network doesn't count on another.
 async function nodeStatus(network = theNetwork()) {
   const status = await api('status');
-  if (status.network !== network.name) throw new Error(`This node is on ${status.network}, and the wallet is set to ${network.name}. Choose the same one with --network.`);
+  if (status.network !== network.name) {
+    const key = keyOf(status.network);
+    // A name we don't know isn't shown: on another computer's node it could be any text.
+    throw new Error(`This node is on ${key ? status.network : 'another network'}, and this command is for ${network.name}. ${key ? `To use this node, add --network ${key}` : 'Choose another node with --api'}.`);
+  }
   return status;
 }
+// A node that is still fetching the chain gives old numbers, and a payment made with them would be out of date (1.2.5).
+// A node alone on a network without seed nodes (practice on one computer) has nothing to fetch, so it isn't behind.
+const alone = status => status.peers === 0;
+// Other nodes' word alone doesn't stop a payment: anybody can claim more blocks. What counts is what the node has checked itself: `catchingUp`,
+// or for a node from before 1.2.5 the height of the newest header it checked (estimated from its time when that is over 10 blocks ago).
+const unsure = status => status.synced === false && !(alone(status) && !theNetwork().seeds?.length);
+const ahead = ({ sync, height }) => Number.isSafeInteger(sync?.height) && sync.height - height > (sync.exact === false ? 20 : 3);
+const behind = status => unsure(status) && (alone(status) || (status.catchingUp ?? ahead(status)));
+const behindWords = status => (alone(status) ? `This node isn't connected to any other node (${whereItIs(status)})` : `This node is still catching up (${whereItIs(status)})`);
+const whereItIs = status => `block ${Number(status.height).toLocaleString('en-GB')}${Number.isSafeInteger(status.sync?.height) && status.sync.height > status.height ? ` of about ${status.sync.height.toLocaleString('en-GB')}` : ''}`;
+const claimed = status => `Another node says there are more blocks than this node has (${whereItIs({ height: status.height })}), and hasn't shown them`;
+const behindNote = status => { if (unsure(status)) console.log(`  ${amber(behind(status) ? `${behindWords(status)}, so these numbers ${alone(status) ? 'may be' : 'are'} old.` : `${claimed(status)}. These numbers may be old.`)}`); };
 
 // The fee from --fee, or the lowest a node takes for this many bytes.
 function chooseFee(size, network) {
   const lowest = minFee(size, network);
   if (options.fee === undefined) return lowest;
-  const fee = toUnits(options.fee);
+  const fee = toUnits(options.fee, true);
   if (fee < lowest) throw new Error(`The fee must be at least ${money(lowest)} for ${size.toLocaleString('en-GB')} bytes.`);
   return fee;
 }
@@ -303,6 +317,8 @@ async function prepare() {
   const network = theNetwork();
   const { name, file, wallet } = current();
   const status = await nodeStatus(network);
+  if (behind(status)) throw new Error(`${behindWords(status)}, so a payment signed now ${alone(status) ? 'would go nowhere' : 'would be out of date'}. Nothing was sent. Wait until it ${alone(status) ? 'finds one' : 'is done'}, or choose another node with --api.`);
+  if (unsure(status) && !options.json) console.error(amber(`${claimed(status)}. Going on: a payment signed now is good as long as this node isn't more than about a day behind.`));
   const problem = heightProblem(network, status.height);
   if (problem) throw new Error(problem);
   const account = await readAccount(wallet.address);
@@ -369,7 +385,52 @@ async function counterProblem(network, address, account) {
 // same one again (resend) can only go in once; a NEW payment with another counter can make room for the old one, and
 // then both are paid. So send asks first while an earlier payment may still go in, whatever the node says about it.
 const journalOf = file => `${file}.sent.json`;
-const readJournal = file => safely(() => JSON.parse(readFileSync(journalOf(file), 'utf8')), []);
+// Only a file that isn't there is an empty list. One that can't be read, or was cut off, is kept as it is, and nothing is sent: without
+// it the wallet couldn't warn before the same payment is made twice (1.2.5: before, it counted as empty and was written over).
+function readJournal(file) {
+  const path = journalOf(file);
+  let text;
+  for (const end = Date.now() + 5000; text === undefined;) {
+    try { text = readFileSync(path, 'utf8'); } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      if (!heldOnWindows(error) || Date.now() > end) throw new Error(`The list of payments this wallet sent can't be opened now (${error.code}): ${path}. Nothing was sent. Do it again in a moment. If it stays, check that this account may read that file.`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  const list = safely(() => JSON.parse(text), null);
+  if (Array.isArray(list) && list.every(p => p && typeof p === 'object' && /^[0-9a-f]{64}$/.test(p.id) && /^\d+$/.test(p.nonce) && /^\d+$/.test(p.amount) && /^0x[0-9a-f]{64}$/.test(p.to))) return list;
+  throw new Error(`The list of payments this wallet sent can't be read: ${path}. Without it the wallet can't warn you before it pays twice, so nothing was sent. Look at your last payments first (${nextOf('history')}). Then move that file away, and do it again.`);
+}
+// Windows refuses to touch a file for a moment while another program (a virus scanner, or another send) has it open or is removing it.
+const heldOnWindows = error => process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code);
+async function patiently(work) {
+  for (const end = Date.now() + 5000; ;) {
+    try { return work(); } catch (error) { if (!heldOnWindows(error) || Date.now() > end) throw error; }
+    await new Promise(done => setTimeout(done, 25));
+  }
+}
+// One wallet at a time changes the list: the others wait. The work is a read and a write, so a lock older than 10 s was left by a
+// program that was stopped, and doesn't count. Nor does one from the future: the clock was set back since.
+async function changeJournal(file, change) {
+  const lock = `${journalOf(file)}.lock`, clean = `${lock}.old`, end = Date.now() + 60_000;
+  const left = path => Math.abs(Date.now() - safely(() => statSync(path).mtimeMs, Date.now())) > 10_000;
+  for (;;) {
+    try { await patiently(() => writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 })); break; } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    // Only one program at a time removes a lock that was left behind, and looks at it again first: otherwise the second one could
+    // remove the lock that the first one has just made.
+    if (left(lock)) {
+      if (safely(() => { writeFileSync(clean, '', { flag: 'wx', mode: 0o600 }); return true; }, false)) {
+        safely(() => { if (left(lock)) rmSync(lock, { force: true }); }, null);
+        safely(() => rmSync(clean, { force: true }), null);
+        continue;
+      }
+      if (left(clean)) safely(() => rmSync(clean, { force: true }), null);
+    }
+    if (Date.now() > end) throw new Error(`The list of payments this wallet sent is in use for a minute already. If no other send is running, delete the file ${lock} and do it again.`);
+    await new Promise(done => setTimeout(done, 15 + Math.random() * 20));
+  }
+  try { await patiently(() => writeJournal(file, change())); } finally { await patiently(() => rmSync(lock, { force: true })).catch(() => {}); }
+}
 function writeJournal(file, list) {
   if (!list.length) return rmSync(journalOf(file), { force: true });
   const fresh = `${journalOf(file)}.${process.pid}.new`; // its own name: two sends can write at the same time (1.2.4)
@@ -411,6 +472,8 @@ async function earlier(file, network, address, account, height = null) {
       : await api(`payments/${p.id}`).then(answer => answer, error => (error.status === 404 ? null : 'unknown'));
     const inBlock = Number.isSafeInteger(seen?.height) && seen.height > 0 && past(p);
     if (own) {
+      // The try that made this payment ended without an answer, but it did arrive: whoever starts it again must hear that first (1.2.5).
+      if (p.unanswered && seen && seen !== 'unknown' && Date.now() - Date.parse(p.at) < KEPT_FOR) { keep.push(p); said.push(inBlock ? { ...p, inBlock: seen.height } : p); continue; }
       // In a block, and its account's counter is past this one (1.2.3: both, not the height alone).
       if (inBlock) continue;
       // Past its last block, and the account's counter is past it: it can't go in any more (1.2.4: after a
@@ -430,7 +493,8 @@ async function earlier(file, network, address, account, height = null) {
     if (!own && seen === 'unknown' && p.inBlock) { keep.push(p); if (above) lost.push({ ...p, odd: true }); else said.push(p); continue; }
     const used = [...account.payments, ...(account.lastSent ? [account.lastSent] : [])].find(q => q.height && q.from === address && q.nonce === String(p.nonce) && q.id !== p.id);
     const proven = used && await checkSigned(used.id, network)
-      .then(c => c.lattice && c.hash && c.keys !== 'changed' && c.payment.from === address && c.payment.nonce === BigInt(p.nonce), () => false);
+      .then(c => c.lattice && c.hash && c.keys !== 'changed' && c.payment.from === address && c.payment.nonce === BigInt(p.nonce), error => (error.noAnswer ? 'unknown' : false));
+    if (proven === 'unknown') { keep.push(p); unsure.push(p); continue; } // busy, not "there is no proof" (1.2.5)
     if (proven && own) continue; // another payment of this account took its counter, so it can never go in (keys the node gave after a key change don't prove it: 1.2.3)
     if (proven) { // the same, but only by the word of a node on another computer: kept, and the same amount to the same address asks
       const kept = { ...p, replaced: used.id };
@@ -445,16 +509,40 @@ async function earlier(file, network, address, account, height = null) {
   // it is written, and only what was decided here changes (1.2.4: before, the older copy went over the newer entry).
   if (changed || keep.length !== all.length) {
     const key = p => `${p.network} ${p.id}`, mine = new Set(all.map(key)), kept = new Map(keep.map(p => [key(p), p]));
-    writeJournal(file, readJournal(file).flatMap(p => (kept.has(key(p)) ? [kept.get(key(p))] : mine.has(key(p)) ? [] : [p])));
+    await changeJournal(file, () => {
+      const now = safely(() => readJournal(file), []); // gone or damaged since it was read above: that one still holds (1.2.5)
+      return (now.length ? now : all).flatMap(p => (kept.has(key(p)) ? [kept.get(key(p))] : mine.has(key(p)) ? [] : [p]));
+    });
   }
   return { waiting, lost, said, unsure };
 }
 const describe = p => `${money(p.amount)} to ${short(p.to)} (counter ${p.nonce}, payment ${p.id.slice(0, 10)})`;
-// Sends signed bytes, and counts them as sent only if the node names this very payment.
-async function submit(payment) {
-  const { id } = await api('payments', { payment: toHex(payment.bytes) });
-  if (id !== payment.id) throw new Error(`The node's answer wasn't about this payment. It may have been sent: look before sending again, with ${RUN_TX} ${payment.id.slice(0, 10)}, or send the same one again with ${RUN} resend ${payment.id.slice(0, 10)}.`);
-  return id;
+// Sends signed bytes, and counts them as sent only if the node names this very payment. On the list it is `unanswered` until then. "Already
+// sent" is an answer to these bytes when they went out twice, or are sent again on purpose (`resend`); two sends at the same moment
+// can sign the same payment too, and then only one of them paid. A payment the node holds back for now goes in by itself later.
+// `again`: these bytes were sent before, so being refused now says nothing about that time.
+// `at`: when this command put it on the list, since another terminal may have put the same payment there after it.
+async function submit(payment, file, { resend = false, again = resend, at } = {}) {
+  // The payment is what counts: a list that can't be written now is said at the next send.
+  const answered = () => changeJournal(file, () => readJournal(file).map(p => { if (p.id === payment.id) delete p.unanswered; return p; })).catch(() => {});
+  // What the node on this computer refused for good can't go in: it would only make the next sends ask about it. A node on another computer
+  // can say no and keep the payment, so there the mark stays: once a node shows that payment, the same again asks first.
+  const own = (await findApi()).startsWith('http://');
+  const refused = () => changeJournal(file, () => readJournal(file).filter(p => p.id !== payment.id || p.at !== at)).catch(() => {});
+  const sent = await api('payments', { payment: toHex(payment.bytes) }).catch(error => {
+    if ((resend || error.retried) && /already sent/i.test(error.message)) return { id: payment.id };
+    return { error };
+  });
+  if (sent.id === payment.id) { await answered(); return sent.id; }
+  const same = `send the same one again, which can only go in once: ${nextOf(`resend ${payment.id.slice(0, 10)}`)}`;
+  if (!sent.error) throw Object.assign(new Error(`The node's answer wasn't about this payment. It may have been sent: look before sending again, with ${nextTx(payment.id)}, or ${same}.`), { id: payment.id });
+  if (sent.error.held) throw Object.assign(new Error(`The node holds this payment back for now and puts it in by itself when the ones before it are in a block, for 10 minutes at most. Don't make a new one for it. Once it is in, this shows it: ${nextTx(payment.id)}. If it doesn't after 10 minutes, ${same}.`), { id: payment.id, held: true });
+  // It went out twice (`retried`): a refusal is about the second time, and the first one may be in a block already.
+  if (sent.error.maybe || (sent.error.retried && !resend)) throw Object.assign(new Error(`The node didn't answer, so this payment may have been sent. Don't make a new one for it: ${same}.`), { id: payment.id });
+  // Refused for good only if it was sent this one time. "Already sent" means that the node has it, from another command that sent the same.
+  if (own && !again && !/already sent/i.test(sent.error.message)) await refused();
+  if (!own && !resend) sent.error.message += ' Only that node says so, and this wallet can\'t check it. To try again, run the same command: it asks first if a node shows that this payment did arrive.';
+  throw Object.assign(sent.error, { id: payment.id });
 }
 
 // What is on its way. Payments this account sent that aren't in a block yet are in its own list. Payments coming
@@ -473,8 +561,7 @@ function pending(account, address, waiting = []) {
 // A yes or no question. Return alone gives `otherwise`.
 async function confirm(question, otherwise = false) {
   const reader = createInterface({ input: process.stdin, output: process.stderr });
-  const answered = (await reader.question(question)).trim();
-  reader.close();
+  const answered = (await askLine(reader, question)).trim();
   return answered ? /^(y|yes)$/i.test(answered) : otherwise;
 }
 const passwordFor = name => askPassword(store.names().length > 1 || options.wallet ? `Password for ${name}: ` : 'Password: ');
@@ -485,10 +572,10 @@ const passwordFor = name => askPassword(store.names().length > 1 || options.wall
 async function firstLook(name, file) {
   if (isChecked(file)) return true;
   if (!tty && !process.env.NOSTRA_PASSWORD) {
-    console.error(amber(`This wallet file hasn't been opened with its password on this computer, so its address isn't checked yet. Before anyone pays to it, run ${RUN} receive in a terminal.`));
+    console.error(amber(`This wallet file hasn't been opened with its password by this user since 1.2.5, so its address isn't checked yet. Before anyone pays to it, run ${nextOf('receive')} in a terminal.`));
     return false;
   }
-  if (!process.env.NOSTRA_PASSWORD) console.error(dim('This wallet file is new on this computer: its password checks its address, once.'));
+  if (!process.env.NOSTRA_PASSWORD) console.error(dim('The address of this wallet file isn\'t checked here yet: its password checks it, once. From 1.2.5 that also goes for files checked before.'));
   await openWallet(file, 0, await passwordFor(name));
   return true;
 }
@@ -535,7 +622,7 @@ async function showWords(phrase) {
   console.log(`\n${text}\n`);
   const reader = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    await reader.question(`  ${light('Press Return once they’re written down.')} `);
+    await askLine(reader, `  ${light('Press Return once they’re written down.')} `, undefined, 'Stopped.');
   } finally { // also on Ctrl+C: the words never stay on the screen (1.2.4)
     reader.close();
     process.stdout.write('\x1b[?1049l');
@@ -598,9 +685,13 @@ async function watch(id, blockSeconds) {
 }
 
 // The whole id, from what was typed: all 64 characters, or the first few of a payment the node or this wallet knows.
-async function wholeId(typed) {
+function checkId(typed) {
   const id = (typed ?? '').toLowerCase().replace(/^0x/, '');
-  if (!/^[0-9a-f]{4,64}$/.test(id)) throw new Error(`Write the payment’s id, or at least its first 4 characters: ${RUN_TX} <id>. ${RUN} history lists your payments with theirs.`);
+  if (!/^[0-9a-f]{4,64}$/.test(id)) throw new Error(`Write the payment’s id, or at least its first 4 characters: ${RUN_TX} <id>. ${nextOf('history')} lists your payments with theirs.`);
+  return id;
+}
+async function wholeId(typed) {
+  const id = checkId(typed);
   if (id.length === 64) return id;
   // Only ids that start with what was typed (1.2.4: a lying node could answer with another real payment).
   const found = new Set((await api(`search?q=${id}`)).filter(hit => hit.type === 'payment' && /^[0-9a-f]{64}$/.test(hit.id) && hit.id.startsWith(id)).map(hit => hit.id));
@@ -627,12 +718,18 @@ async function checkSigned(id, network) {
 }
 
 // --- The commands ---------------------------------------------------------------------------------------------------
+const wordsOf = name => printed(`${RUN} export-backup --words`, { file: options.file, wallet: name === MAIN ? undefined : name });
 const commands = {
   async new() {
     const { name, file } = making();
     const password = await newPassword();
     const entropy = newEntropy();
     const address = await writeNew(file, entropy, password);
+    if (options.json) {
+      entropy.fill(0);
+      console.error(`Write down your 24 backup words: ${wordsOf(name)}`);
+      return answer({ wallet: name, address, file: resolve(file) });
+    }
     console.log(walletPanel('NEW WALLET', [
       ...(options.file === undefined ? [['Name', bold(name)]] : []),
       ['Address', bold(address)],
@@ -640,8 +737,8 @@ const commands = {
       ['Locked by', 'your password (scrypt and AES-256-GCM)'],
       ['Signs with', `${SIGNATURES}, both post-quantum`],
     ]));
-    if (tty && await confirm(`\n  Show your 24 backup words now, to write them down? ${dim('[Y/n]')} `, true)) await showWords(entropyToPhrase(entropy));
-    else console.log(`\n  ${amber('Write down your 24 backup words:')} ${RUN} export-backup --words${name !== MAIN && options.file === undefined ? ` --wallet ${name}` : ''}`);
+    if (tty && !options.json && await confirm(`\n  Show your 24 backup words now, to write them down? ${dim('[Y/n]')} `, true).catch(() => false) && await showWords(entropyToPhrase(entropy)).then(() => true, () => false)) {} // Ctrl+C there: the wallet is made, so say how to see them
+    else console.log(`\n  ${amber('Write down your 24 backup words:')} ${wordsOf(name)}`);
     entropy.fill(0);
     console.log(`  ${dim('Without the wallet file and its password, or the 24 words, the ' + UNIT + ' are lost.')}`);
   },
@@ -679,10 +776,11 @@ const commands = {
     const sum = key => rows.reduce((total, row) => total + row[key], 0n);
     const moving = row => [row.outUnits ? `−${toCoins(row.outUnits)}` : '', row.inUnits ? `+${toCoins(row.inUnits)}` : ''].filter(Boolean).join('  ') || '-';
     answer({
-      network: status.network, height: status.height,
+      network: status.network, height: status.height, synced: !unsure(status),
       wallets: rows.map(r => ({ name: r.name, default: r.default, address: r.address, balance: plain(r.balance), spendable: plain(r.spendable), pendingOut: plain(r.outUnits), pendingIn: plain(r.inUnits), file: r.file })),
       total: { balance: plain(sum('balance')), spendable: plain(sum('spendable')), pendingOut: plain(sum('outUnits')), pendingIn: plain(sum('inUnits')) },
     }, () => {
+      behindNote(status);
       console.log(walletPanel('OVERVIEW', []));
       const lines = rows.map(r => [r.default ? lilac('●') : ' ', bold(r.name), dim(short(r.address)), bold(toCoins(r.balance)), toCoins(r.spendable), r.outUnits || r.inUnits ? amber(moving(r)) : dim('-')]);
       if (rows.length > 1) lines.push(['', dim('Total'), '', bold(lilac(toCoins(sum('balance')))), toCoins(sum('spendable')), sum('outUnits') || sum('inUnits') ? amber(moving({ outUnits: sum('outUnits'), inUnits: sum('inUnits') })) : dim('-')]);
@@ -701,7 +799,7 @@ const commands = {
     const { name, file, wallet: { address } } = current();
     const checked = await firstLook(name, file);
     const amount = words[0] ? toUnits(words[0]) : null;
-    const link = amount ? `nostra:${address}?amount=${plain(amount)}` : address;
+    const link = amount ? `nostra:${address}?network=${options.network}&amount=${plain(amount)}` : address;
     answer({ wallet: name, address, ...(amount && { amount: plain(amount), link }), ...(!checked && { checked }) }, () => {
       console.log(walletPanel('RECEIVE', [['Address', bold(address)], ...(amount ? [['Asking for', money(amount)]] : [])]));
       console.log('');
@@ -712,14 +810,15 @@ const commands = {
 
   async balance() {
     const { name, wallet: { address } } = current();
+    const status = await nodeStatus();
     const account = await readAccount(address);
     const moving = pending(account, address, await waitingNow());
     const locked = BigInt(account.balance) - BigInt(account.spendable);
     answer({
       wallet: name, address, balance: plain(account.balance), spendable: plain(account.spendable), unlocking: plain(locked),
       pendingOut: plain(moving.outUnits), pendingIn: plain(moving.inUnits), waiting: moving.out,
-      mined: account.mined?.count ?? 0, payments: account.count ?? 0, keyGeneration: account.generation ?? 0,
-    }, () => console.log(walletPanel('BALANCE', [
+      mined: account.mined?.count ?? 0, payments: account.count ?? 0, keyGeneration: account.generation ?? 0, network: status.network, synced: !unsure(status),
+    }, () => { behindNote(status); console.log(walletPanel('BALANCE', [
       ...(options.file === undefined && store.names().length > 1 ? [['Wallet', bold(name)]] : []),
       ['Balance', bold(lilac(money(account.balance)))],
       ['Spendable', `${money(account.spendable)}${locked > 0n ? dim(`   ${money(locked)} of mining rewards still unlocking`) : ''}`],
@@ -729,7 +828,7 @@ const commands = {
       ['Payments', (account.count ?? 0).toLocaleString('en-GB')],
       ...(account.generation ? [['Keys', `changed ${account.generation} time${account.generation === 1 ? '' : 's'}${account.keyChangeWaiting ? amber('  (a change is waiting)') : ''}`]] : []),
       ['Address', dim(address)],
-    ])));
+    ])); });
   },
 
   async send() {
@@ -744,24 +843,28 @@ const commands = {
     // the new one; one with another counter can, so the person decides, knowing that.
     const { lost, said, unsure } = await earlier(file, network, wallet.address, account, prepared.status.height);
     const replaces = lost.filter(p => BigInt(p.nonce) === BigInt(account.nextNonce)), risky = lost.filter(p => !replaces.includes(p));
-    if (risky.length && !options.again && (options.yes || !tty || options.json)) {
-      throw new Error(`An earlier payment from this wallet may still go in: ${risky.map(describe).join('; ')}. ${risky.every(p => p.odd) ? "What the node says about it doesn't fit together" : "The node doesn't have it"}, but it isn't in a block either, and a new payment can make room for it: then both are paid. To send that same payment again (it can only go in once): ${RUN} resend ${risky[0].id.slice(0, 10)}. To send a new payment anyway: add --again. Nothing was sent.`);
-    }
-    // The node didn't answer about an earlier payment (it's busy, or slow): nobody knows if that one went in. With the same
-    // counter only one of the two can go in.
-    const open = unsure.filter(p => BigInt(p.nonce) !== BigInt(account.nextNonce));
-    if (open.length && !options.again && (options.yes || !tty || options.json)) {
-      throw new Error(`The node didn't answer about an earlier payment from this wallet: ${open.map(describe).join('; ')}. So it isn't known whether that one went in. Nothing was sent. Run the same command again in a moment. To send without knowing: add --again.`);
-    }
     // The same amount to the same address, paid before, and only a node on another computer says it arrived (1.2.4). With the
     // same counter only one of the two can go in, so that's no second payment.
     const before = said.filter(p => p.to === to && BigInt(p.nonce) !== BigInt(account.nextNonce));
     const repeats = before.filter(p => BigInt(p.amount) === amount);
     const word = p => (p.replaced ? 'replaced by another payment' : p.inBlock ? `in block ${p.inBlock.toLocaleString('en-GB')}` : 'waiting for a block');
     const meant = options.again || options.repeat;
+    const own = (await findApi()).startsWith('http://'); // only a node on this computer is believed when it says that one arrived
+    const lately = p => `This wallet tried to pay this address the same amount before, and got no clear answer. That payment did arrive: ${describe(p)}, ${word(p)}.`;
     if (repeats.length && !meant && (options.yes || !tty || options.json)) {
       const p = repeats.at(-1);
-      throw new Error(`This wallet already paid this address the same amount: ${describe(p)}. The node says it is ${word(p)}, but this wallet can't check that. If the payee says nothing came, don't pay again: both could go in. Send the same payment once more instead (it can only go in once): ${RUN} resend ${p.id.slice(0, 10)}, best through another node. If you mean to pay a second time: add --repeat. Nothing was sent.`);
+      if (own && p.unanswered) throw Object.assign(new Error(`${lately(p)} So don't pay again. If you mean to pay a second time: add --repeat. Nothing was sent.`), { id: p.id });
+      throw new Error(`This wallet already paid this address the same amount: ${describe(p)}. The node says it is ${word(p)}, but this wallet can't check that. If the payee says nothing came, don't pay again: both could go in. Send the same payment once more instead (it can only go in once): ${nextOf(`resend ${p.id.slice(0, 10)}`)}, best through another node. If you mean to pay a second time: add --repeat. Nothing was sent.`);
+    }
+    // After the question whether this very payment is there already: both name --again, which answers that one too.
+    if (risky.length && !options.again && (options.yes || !tty || options.json)) {
+      throw new Error(`An earlier payment from this wallet may still go in: ${risky.map(describe).join('; ')}. ${risky.every(p => p.odd) ? "What the node says about it doesn't fit together" : "The node doesn't have it"}, but it isn't in a block either, and a new payment can make room for it: then both are paid. To send that same payment again (it can only go in once): ${nextOf(`resend ${risky[0].id.slice(0, 10)}`)}. To send a new payment anyway: add --again. Nothing was sent.`);
+    }
+    // The node didn't answer about an earlier payment (it's busy, or slow): nobody knows if that one went in. With the same
+    // counter only one of the two can go in.
+    const open = unsure.filter(p => BigInt(p.nonce) !== BigInt(account.nextNonce));
+    if (open.length && !options.again && (options.yes || !tty || options.json)) {
+      throw new Error(`The node didn't answer about an earlier payment from this wallet: ${open.map(describe).join('; ')}. So it isn't known whether that one went in. Nothing was sent. Run the same command again in a moment. To send without knowing: add --again.`);
     }
     const fee = chooseFee(FORMS[account.keysStored ? 2 : 1].size, network);
     const left = BigInt(account.spendable) - amount - fee;
@@ -789,8 +892,9 @@ const commands = {
         ...before.slice(-3).map(p => ['Paid before', (repeats.includes(p) ? amber : dim)(`${describe(p)}, ${word(p)} by the node’s word`)]),
         ['Signed with', `${SIGNATURES} ${dim('(both post-quantum)')}`],
       ]));
-      if (risky.length && !options.again) console.log(`\n  ${amber('An earlier payment isn’t in a block and may still go in.')} ${dim(`To send that same one again: ${RUN} resend ${risky[0].id.slice(0, 10)}`)}`);
-      if (repeats.length && !meant) console.log(`\n  ${amber('You already paid this address the same amount.')} ${dim(`Only the node says it arrived. If the payee says nothing came, send that same one again: ${RUN} resend ${repeats.at(-1).id.slice(0, 10)}`)}`);
+      if (risky.length && !options.again) console.log(`\n  ${amber('An earlier payment isn’t in a block and may still go in.')} ${dim(`To send that same one again: ${nextOf(`resend ${risky[0].id.slice(0, 10)}`)}`)}`);
+      if (own && repeats.at(-1)?.unanswered && !meant) console.log(`\n  ${amber(lately(repeats.at(-1)))}`);
+      else if (repeats.length && !meant) console.log(`\n  ${amber('You already paid this address the same amount.')} ${dim(`Only the node says it arrived. If the payee says nothing came, send that same one again: ${nextOf(`resend ${repeats.at(-1).id.slice(0, 10)}`)}`)}`);
       if (!await confirm(`\n  ${risky.length || open.length ? 'Send a NEW payment anyway? Both may be paid.' : repeats.length ? 'Pay a SECOND time? Both may be paid.' : 'Send it?'} ${dim('[y/N]')} `)) return console.log('  Not sent.');
     }
     const keyProblem = keyListProblem(wallet, network, account.generation);
@@ -804,8 +908,13 @@ const commands = {
     // What was signed pays from this wallet's own address, whatever keys were opened.
     if (payment.from !== wallet.address) throw new Error('The signed payment doesn’t come from this wallet’s address. Nothing was sent. Check the wallet file.');
     // Written down before it leaves, so it is known even if the answer never comes.
-    writeJournal(file, [...readJournal(file), { network: network.name, from: wallet.address, id: payment.id, nonce: String(payment.nonce), expires, to, amount: String(amount), fee: String(fee), hex: toHex(payment.bytes), at: new Date().toISOString() }]);
-    const id = await submit(payment);
+    // The same payment made twice within one block has the same id: one entry (1.2.5: with two, resend didn't know which).
+    // Whoever pays a second time has heard about the first one: it isn't asked about again.
+    const heard = new Set(repeats.map(p => p.id));
+    const at = new Date().toISOString();
+    let again = false; // the very same payment is on the list already: it was sent before, maybe a moment ago from another terminal
+    await changeJournal(file, () => [...readJournal(file).filter(p => { if (p.id !== payment.id) return true; again = true; return false; }).map(({ unanswered, ...p }) => ({ ...p, ...(unanswered && !heard.has(p.id) && { unanswered }) })), { network: network.name, from: wallet.address, id: payment.id, nonce: String(payment.nonce), expires, to, amount: String(amount), fee: String(fee), hex: toHex(payment.bytes), at, unanswered: true }]);
+    const id = await submit(payment, file, { again, at });
     const link = explorerLink(id);
     const sent = { id, wallet: name, from: wallet.address, to, amount: plain(amount), fee: plain(fee), ...(link && { explorer: link }) };
     if (!options.json) {
@@ -815,7 +924,7 @@ const commands = {
     }
     // In a terminal it watches until the payment is in a block. Scripts get the id at once, unless they ask to wait.
     if (options['no-wait'] || !(options.wait || (tty && !options.json))) {
-      return answer({ ...sent, status: 'waiting', height: null }, () => console.log(`  ${dim('It counts once it is in a block, usually within a minute or two:')} ${RUN_TX} ${id.slice(0, 10)}`));
+      return answer({ ...sent, status: 'waiting', height: null }, () => console.log(`  ${dim('It counts once it is in a block, usually within a minute or two:')} ${nextTx(id)}`));
     }
     const seen = await watch(id, network.blockSeconds);
     if (seen.height) {
@@ -825,15 +934,16 @@ const commands = {
         if (link) console.log(`  ${dim('Explorer')}  ${link}`);
       });
     }
-    if (seen.dropped) throw new Error(`The node no longer has this payment, and it isn't in a block. It can still go in until block ${expires.toLocaleString('en-GB')}, so don't make a new payment for it: send the same one again, which can only go in once: ${RUN} resend ${id.slice(0, 10)}`);
+    if (seen.dropped) throw new Error(`The node no longer has this payment, and it isn't in a block. It can still go in until block ${expires.toLocaleString('en-GB')}, so don't make a new payment for it: send the same one again, which can only go in once: ${nextOf(`resend ${id.slice(0, 10)}`)}`);
     return answer({ ...sent, status: 'waiting', height: null }, () => console.log(seen.stopped
-      ? `  ${dim('Stopped watching. The payment is with the node and goes into a block by itself:')} ${RUN_TX} ${id.slice(0, 10)}`
-      : `  ${amber(`Not in a block after ${Math.round(seen.seconds / 60)} minutes.`)} ${dim('It stays valid for about a day. Check it with:')} ${RUN_TX} ${id.slice(0, 10)}`));
+      ? `  ${dim('Stopped watching. The payment is with the node and goes into a block by itself:')} ${nextTx(id)}`
+      : `  ${amber(`Not in a block after ${Math.round(seen.seconds / 60)} minutes.`)} ${dim('It stays valid for about a day. Check it with:')} ${nextTx(id)}`));
   },
 
   // One payment: where it stands, what it moved, and both signatures checked on this computer.
   async tx() {
     const network = theNetwork();
+    checkId(words[0]); // before a node is asked: a missing id isn't a missing node
     const status = await nodeStatus(network);
     const id = await wholeId(words[0]);
     const seen = await api(`payments/${id}`).catch(error => {
@@ -892,23 +1002,24 @@ const commands = {
     const { file, wallet } = current();
     const typed = (words[0] ?? '').toLowerCase().replace(/^0x/, '');
     if (!/^[0-9a-f]{4,64}$/.test(typed)) throw new Error(`Write the payment’s id, or at least its first 4 characters: ${RUN} resend <id>`);
-    const found = readJournal(file).filter(p => p.network === network.name && p.from === wallet.address && p.id.startsWith(typed));
+    const found = [...new Map(readJournal(file).filter(p => p.network === network.name && p.from === wallet.address && p.id.startsWith(typed)).map(p => [p.id, p])).values()]; // a list from before 1.2.5 can hold one twice
     if (found.length !== 1) throw new Error(found.length ? `More than one payment starts with ${typed}. Write a few more characters.` : `This wallet has no payment starting with ${typed} that may still go in.`);
     if (!found[0].hex) throw new Error(`${describe(found[0])} is an older payment that a node said is ${found[0].inBlock ? `in block ${found[0].inBlock}` : 'replaced by another one'}. Its signed bytes aren't kept any more.`);
     await nodeStatus(network);
     const payment = decodePayment(fromHex(found[0].hex), network);
-    const id = await submit(payment).catch(error => { if (/already sent/i.test(error.message)) return payment.id; throw error; });
+    const id = await submit(payment, file, { resend: true });
     answer({ id, status: 'sent again' }, () => console.log(`  ${green('✓')} Sent the same payment again: ${describe(found[0])}. It can only go in once.`));
   },
 
   async history() {
     const { name, wallet: { address } } = current();
+    const status = await nodeStatus();
     const account = await readAccount(address);
     const list = account.payments ?? [];
     const shown = options.all ? list : list.slice(0, 20);
     const kindOf = p => (p.kind === 'keyChange' ? 'key' : p.from === address && p.to === address ? 'self' : p.from === address ? 'out' : 'in');
     if (options.json) {
-      return console.log(JSON.stringify({ wallet: name, address, count: account.count ?? 0, mined: account.mined?.count ?? 0, payments: shown.map(p => ({
+      return console.log(JSON.stringify({ wallet: name, address, network: status.network, synced: !unsure(status), count: account.count ?? 0, mined: account.mined?.count ?? 0, payments: shown.map(p => ({
         id: p.id, direction: { key: 'keyChange', self: 'self', out: 'sent', in: 'received' }[kindOf(p)], from: p.from, to: p.to, amount: plain(p.amount), fee: plain(p.fee),
         status: p.height ? 'confirmed' : 'waiting', height: p.height, time: p.time, confirmations: p.confirmations,
       })) }, null, 2));
@@ -923,34 +1034,36 @@ const commands = {
       const status = p.height ? dim(`#${p.height.toLocaleString('en-GB')}`) : amber('waiting');
       return `  ${dim(when(p.time))}  ${sign}  ${bold(value)} ${UNIT}  ${pad(other, 19)}  ${roomy ? `${pad(fee, 14)}  ` : ''}${pad(status, 9)}  ${dim(p.id.slice(0, 10))}`;
     });
+    behindNote(status);
     console.log(walletPanel('HISTORY', []));
     if (!rows.length) console.log(`  ${dim('No payments yet.')}`);
     else console.log(rows.join('\n'));
     const more = account.count > shown.length ? `  ${dim(`${shown.length} of ${account.count.toLocaleString('en-GB')} payments.${list.length > shown.length ? ' --all shows every one the node lists.' : ''}`)}` : '';
     if (more) console.log(more);
-    if (rows.length) console.log(`  ${dim('The last column starts each payment’s id. See one in full:')} ${RUN_TX} ${shown[0].id.slice(0, 10)}`);
+    if (rows.length) console.log(`  ${dim('The last column starts each payment’s id. See one in full:')} ${nextTx(shown[0].id)}`);
     if (account.mined?.count) console.log(`  ${dim('Mined')} ${account.mined.count.toLocaleString('en-GB')} block${account.mined.count === 1 ? '' : 's'}${dim(', not listed here.')}`);
   },
 
   async restore() {
     const { name, file } = making();
-    const typed = await askHidden(`Type your 24 words, with spaces between them ${tty ? '(nothing shows while you type)' : ''}: `, process.env.NOSTRA_WORDS ?? ''); // '' so a password in NOSTRA_PASSWORD is never taken for the words
+    const typed = await askHidden(`Type your 24 words, with spaces between them ${tty ? '(nothing shows while you type)' : ''}: `, process.env.NOSTRA_WORDS ?? '', 'NOSTRA_WORDS'); // '' so a password in NOSTRA_PASSWORD is never taken for the words
     const entropy = phraseToEntropy(typed);
     console.error(`${green('✓')} The words check out. Address: ${addressFor(entropy)}`);
     const password = await newPassword();
     const address = await writeNew(file, entropy, password);
     entropy.fill(0);
-    console.log(walletPanel('RESTORED', [
+    answer({ wallet: name, address, file: resolve(file) }, () => console.log(walletPanel('RESTORED', [
       ...(options.file === undefined ? [['Name', bold(name)]] : []),
       ['Address', bold(address)],
       ['Saved in', resolve(file)],
       ['Keys', 'every key generation comes from the same words'],
-    ]));
+    ])));
   },
 
   async 'export-backup'() {
     const { name, file, wallet } = current();
     if (options.words) {
+      if (options.json) throw new Error('export-backup --words shows the words for you to write down, so it has no --json.');
       if (!isVault(wallet)) throw new Error('This wallet file is from before 24-word backups, so it has no words. Make a new wallet and send your N to it.');
       // The words shown must be this address's own: a file made to look like someone else's wallet is refused.
       const secret = checkOwn(wallet, await openVault(wallet, await passwordFor(name)));
@@ -965,8 +1078,11 @@ const commands = {
     try {
       writeFileSync(target, readFileSync(file), { flag: 'wx', mode: 0o600 });
     } catch (error) {
-      throw error.code === 'EEXIST' ? new Error(`${target} already exists. Choose another name: ${RUN} export-backup <file>`) : error;
+      throw error.code === 'EEXIST' ? new Error(`${target} already exists. Choose another name: ${nextOf('export-backup <file>')}`)
+        : ['ENOENT', 'ENOTDIR'].includes(error.code) ? new Error(`There is no folder ${dirname(resolve(target))}. Make it first, or choose another place.`)
+        : ['EACCES', 'EPERM', 'EROFS'].includes(error.code) ? new Error(`No permission to write ${target}. Choose another place.`) : error;
     }
+    if (options.json) return answer({ wallet: name, address: wallet.address, file: resolve(target) });
     console.log(walletPanel('BACKUP', [
       ['Saved in', bold(resolve(target))],
       ['Locked by', 'the same password'],
@@ -1012,7 +1128,13 @@ const commands = {
     }
     const from = account.keysStored ? wallet.address : undefined;
     const change = signKeyChange(keys, { next, generation, fee, nonce: BigInt(account.nextNonce), from, expires }, network);
-    const { id } = await api('keys', { change: toHex(change) });
+    const own = decodePayment(change, network).id;
+    const { id } = await api('keys', { change: toHex(change) }).catch(error => {
+      if (error.retried && /already sent/i.test(error.message)) return { id: own }; // the first of two tries arrived, and only its answer was lost
+      if (error.maybe || error.retried) throw Object.assign(new Error(`The node didn't answer, so the key change may have been sent. Look before you do it again: ${nextOf('history')}. Your ${UNIT} and your address stay the same either way.`), { id: own });
+      throw error;
+    });
+    if (options.json) return answer({ id, wallet: name, address: wallet.address, keyGeneration: generation + 1, status: 'waiting' });
     console.log(`  ${green('✓')} Sent a key change: generation ${generation} to ${generation + 1}. Your address stays ${wallet.address}.`);
     console.log(`  ${dim('Once it’s in a block, the old keys stop working.')}\n  ${dim('Key change')} ${id}`);
   },
@@ -1020,7 +1142,10 @@ const commands = {
 commands.create = commands.new; // the same, as people who name their wallets tend to type it
 commands.transfer = commands.send;
 commands.pay = async () => { options.yes = true; return commands.send(); }; // the old name, for scripts: no question
-commands.help = async () => console.log(HELP());
+commands.help = async () => {
+  if (about !== undefined && about !== 'help' && !Object.hasOwn(WALLET_COMMANDS, about)) throw new Error(`${RUN} doesn't know "${about}". Run ${RUN} help to see the commands.`);
+  console.log(about && about !== 'help' ? helpOf(about) : HELP());
+};
 
 // A mistyped command gets the nearest real one, not the whole help.
 function nearest(typed) {
@@ -1041,12 +1166,12 @@ try {
   if (command === undefined) throw new Error(HELP());
   if (!Object.hasOwn(commands, command)) {
     const close = nearest(command.toLowerCase());
-    throw new Error(`${RUN} doesn't know "${command}".${close ? ` Did you mean: ${RUN} ${close}` : ''}\nRun ${RUN} help to see the commands.`);
+    throw new Error(`${RUN} doesn't know ${command.length > 20 ? 'that command' : `"${command}"`}.${close ? ` Did you mean: ${RUN} ${close}` : ''}\nRun ${RUN} help to see the commands.`);
   }
   await commands[command]();
 } catch (error) {
   // In plain words, and never a stack of code. With --json, scripts get the same words as JSON.
-  if (options.json && command !== undefined) console.error(JSON.stringify({ error: error.message }));
+  if (options.json && command !== undefined) console.error(JSON.stringify({ error: error.message, ...(error.id && { id: error.id }), ...(error.held && { held: true }) }));
   else console.error(error.message);
   process.exitCode = 1;
 }

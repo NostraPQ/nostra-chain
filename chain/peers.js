@@ -87,6 +87,13 @@ const OUTBOUND = 8; // nodes a node tries to have dialled itself, when it looks 
 const FRESH = 24 * 60 * 60_000; // an address is passed on if this node reached a node there within this long
 const KEPT = 14 * 24 * 60 * 60_000; // ... and kept over a restart for this long
 const SLACK = 3n; // blocks of work another node may be ahead before this node counts as behind: a new block is announced a moment before it arrives
+// Spot checks (the node count only, not a rule): how many blocks one check asks for at once, and the time a real node
+// gets to answer them: CHECK_TIME, plus a second for each CHECK_RATE bytes asked for, at most two thirds of `patience`.
+const CHECK_BLOCKS = 3;
+const CHECK_TIME = 5000;
+const CHECK_RATE = 100_000; // about what a slow home connection sends
+const MAX_HELD = 4 * AHEAD; // block requests one node may have waiting while a check holds them back
+const short = peer => `${peer.about.reward.slice(0, 6)}…${peer.about.reward.slice(-4)}`;
 const LIMITS = {
   [TYPES.hello]: 72, // blockchain 32 | work 32 | mark 3 | level 1 | random number 4
   [TYPES.getHeaders]: MAX_LOCATOR * 32,
@@ -718,12 +725,9 @@ export class Peers {
         return this.sync(peer);
       case TYPES.getHeaders: return this.sendHeaders(peer, body);
       case TYPES.headers: return this.takeHeaders(peer, body);
-      case TYPES.getBlock: {
+      case TYPES.getBlock:
         size(body, 32);
-        const entry = this.chain.entries.get(toHex(body));
-        if (entry?.place !== undefined) this.relayed.out++;
-        return this.send(peer, TYPES.block, entry?.place === undefined ? undefined : this.chain.store.read(entry.place));
-      }
+        return this.serveBlock(peer, toHex(body));
       case TYPES.block: return peer.check ? this.takeCheck(peer, body) : this.takeBlock(peer, body);
       case TYPES.about:
         size(body, 36);
@@ -736,31 +740,37 @@ export class Peers {
       case TYPES.payment: {
         if (!this.takeToken(peer)) return undefined;
         const elsewhere = peer.work !== this.chain.tip.work; // it is on another tip than this node
-        let charged = false;
+        let checks = 0, counted = false; // signature checks this payment took so far; whether a failed one was counted
         // From a node on another tip a payment's signatures can fail honestly, so such payments are never struck. Their
         // checks share one budget across all nodes, OTHER_TIP_CHECKS a second; past it they are dropped unchecked, which an
         // honest node's payment survives (other nodes pass it on too). Without it, nodes that claimed another work could keep a
         // node checking signatures without end. Charged right before a check, after the free ones, so junk can't use it up.
         try {
           this.submit(body, peer, !elsewhere ? {} : { beforeCheck: () => {
+            // Asked a second time for the same payment: the first check has failed already, whatever comes now (1.2.5).
+            if (checks && !counted) { this.noteFailed(peer); counted = true; }
             if (this.failedAt(peer).full || !this.otherTipBudget()) throw new Refused('Too many payments to check at the moment.');
-            charged = true;
+            checks++;
           } });
           peer.useful = Date.now();
         } catch (error) {
           if (!(error instanceof Refused) || error.cheat) throw error;
           // 1.2.4: a short-form payment's signatures are checked with the keys THIS node's chain has. A node
           // on another tip passes one on honestly (more work: a key change we don't have yet; less: one it lacks). So a bad
-          // signature is a strike only when it claims exactly our tip's work. From a node behind us it is no honest mistake either
+          // signature counts most when it claims exactly our tip's work. From a node behind us it is no honest mistake either
           // (old keys of the last few blocks are told apart: queue.js STALE_BLOCKS), so a node that keeps sending such payments is
           // let go, not banned. From one ahead of us it can be. Payments that carry their keys stay cheating (`error.cheat`).
-          if (elsewhere && charged && (error.badSignature || error.stale)) this.noteFailed(peer);
+          if (elsewhere && checks && !counted && (error.badSignature || error.stale)) this.noteFailed(peer);
           if (error.badSignature) {
-            if (!elsewhere) this.strike(peer);
+            // The same work can still be another block: two blocks at one height, and only one of them has the key change. So a node at
+            // our own work is let go like one behind us, not banned (1.2.5). Tor visitors are never banned: they keep the lower limit.
+            if (!elsewhere && peer.onion) this.strike(peer);
+            else if (!elsewhere) this.unstruck(peer, 'It kept sending payments with bad signatures.');
             else if (peer.work < this.chain.tip.work) this.unstruck(peer, 'Too many payments whose signatures fail here.');
           }
           // Old keys: a node at our tip knows they were changed; one on another tip may not.
-          if (error.stale && !elsewhere) this.unstruck(peer, 'Too many payments signed with keys their accounts changed.');
+          // Each of these took two checks, so a Tor visitor at our work gets the lower limit here too (1.2.5).
+          if (error.stale && !elsewhere) peer.onion ? this.strike(peer, 'Too many payments signed with keys their accounts changed.') : this.unstruck(peer, 'Too many payments signed with keys their accounts changed.');
           // the rest can happen to honest nodes
         }
         return undefined;
@@ -992,6 +1002,7 @@ export class Peers {
     // In Veil mode (from 1.2.2) only onion addresses: an IP address through Tor would leave through an exit, and many
     // hosts drop traffic from Tor exits.
     const free = [...this.book].filter(([key, entry]) => !taken.has(key) && now - entry.tried >= waits(entry) && !this.banned(home(readPeer(key).host))
+      && !((this.cooling.get(home(readPeer(key).host)) ?? 0) > now) // one that was let go isn't looked for again while it cools off (1.2.5)
       && (!this.proxy || /\.onion$/i.test(readPeer(key).host)));
     const worked = free.filter(([, entry]) => entry.good);
     const heard = free.filter(([, entry]) => !entry.good);
@@ -1213,34 +1224,117 @@ export class Peers {
   // Whether a node says its chain has about as much work as ours. Its word alone: the spot check is the proof.
   caughtUp(peer) { return peer.work + SLACK * workOf(this.chain.nextTarget(this.chain.tip)) >= this.chain.tip.work; }
 
-  // Every `checkEvery` or so, each node that announced a reward address is asked for one block, picked at random
-  // from the part of our chain that no longer changes, and its answer is compared with our copy. A real node answers
-  // without noticing. A script that only says hello can't. It waits while blocks are being fetched from that node,
-  // and nothing is fetched from it until the answer is here, so the answer can't be mixed up with another block.
+  // Every `checkEvery` or so, each node that announced a reward address is asked for CHECK_BLOCKS blocks at once,
+  // picked at random from the part of our chain that no longer changes, and its answers are compared with our copies.
+  // A real node answers from its own disk without noticing. A script that only says hello can't. Nor can a relay
+  // that fetches the answers from this node: while a check is under way, this node holds back the blocks asked for by
+  // that node or by anyone from its home, and the blocks being checked from everyone, until the answers are in or the
+  // time is up (serveBlock). A relay that fetches them from another node must do it in the time a real node gets.
+  // Nothing is fetched from the checked node until its answers are here, so they can't be mixed up with other
+  // blocks. The node count only: no rule of blocks or payments changes.
   spotCheck() {
     const now = Date.now();
+    for (const peer of this.connections) {
+      const { check } = peer;
+      if (!check || check.over || now <= check.deadline) continue;
+      check.over = true; // too slow: the count stops now. Its answers may still come, and are taken as answers.
+      peer.checked = false;
+      this.log(`Spot check: ${short(peer)} didn't answer in time.`);
+    }
+    this.release(now);
     const { height } = this.chain.tip;
     const settled = height - this.chain.network.maxReorg;
     const most = settled >= 1 ? settled : height;
     if (most < 1) return;
     for (const peer of this.connections) {
       if (!peer.ready || !peer.about?.reward || peer.sync || peer.check || now < (peer.nextCheck ?? 0) || !this.caughtUp(peer)) continue;
-      peer.check = this.chain.best[randomInt(1, most + 1)].id;
-      this.ask(peer, TYPES.getBlock, fromHex(peer.check));
+      const heights = new Set();
+      while (heights.size < Math.min(CHECK_BLOCKS, most)) heights.add(randomInt(1, most + 1));
+      const ids = [...heights].map(at => this.chain.best[at].id);
+      const bytes = ids.reduce((sum, id) => sum + this.chain.store.read(this.chain.entries.get(id).place).length, 0);
+      const time = Math.min((this.patience * 2) / 3, CHECK_TIME + (1000 * bytes) / CHECK_RATE);
+      peer.check = { ids, answers: 0, ok: true, over: false, deadline: now + time };
+      for (const id of ids) this.ask(peer, TYPES.getBlock, fromHex(id));
     }
   }
 
-  // A wrong or empty answer is not breaking a rule: the count for that address stops, and it's asked again sooner.
+  // A wrong, empty or late answer is not breaking a rule: the count for that address stops, and it's asked again
+  // sooner.
   takeCheck(peer, body) {
-    const entry = this.chain.entries.get(peer.check);
+    const { check } = peer;
+    const entry = this.chain.entries.get(check.ids[check.answers++]);
     const ours = entry?.place === undefined ? null : this.chain.store.read(entry.place);
+    if (!(ours && body.length > 0 && body.equals(ours))) check.ok = false;
     const now = Date.now();
+    if (check.answers < check.ids.length) {
+      peer.asked = now; // the next answer is on its way
+      return;
+    }
     peer.check = null;
     peer.asked = 0;
-    peer.checked = Boolean(ours) && body.length > 0 && body.equals(ours);
+    peer.checked = check.ok && !check.over && now <= check.deadline;
     peer.nextCheck = now + (peer.checked ? this.checkEvery * (0.5 + Math.random() * 0.75) : this.checkEvery / 10);
     if (peer.checked) peer.useful = now; // it holds the chain, so it isn't dropped as idle when the node is crowded
+    this.release(now);
     this.sync(peer); // an announcement may have come while waiting
+  }
+
+  // The nodes whose check under way a block request from `peer` must wait for: its own, and those of the other
+  // connections from its home (homes as in counted(): nodes on this computer only with `oneLocal`).
+  checksFor(peer, now) {
+    const address = plain(peer.socket.remoteAddress ?? '');
+    const from = this.oneLocal || !LOOPBACK.test(address) ? home(address) : null;
+    const found = [];
+    for (const other of this.connections) {
+      const { check } = other;
+      if (!check || check.over || now > check.deadline) continue;
+      if (other === peer || (from !== null && home(plain(other.socket.remoteAddress ?? '')) === from)) found.push(other);
+    }
+    return found;
+  }
+
+  beingChecked(id, now) {
+    for (const { check } of this.connections) if (check && !check.over && now <= check.deadline && check.ids.includes(id)) return true;
+    return false;
+  }
+
+  // A block another node asked for. On a node that counts nodes, it waits while a check holds it back (spotCheck), and
+  // a node's requests are answered in the order asked. A node that asks for a block it is being checked on is fetching its
+  // answer: that check fails. A real node has the block: it said it has caught up. Another node of the same home may ask for one
+  // while it catches up, so that only waits, and an answer fetched that way comes too late.
+  serveBlock(peer, id) {
+    if (!this.checkEvery) return this.sendBlock(peer, id);
+    const now = Date.now();
+    const checks = this.checksFor(peer, now);
+    if (checks.includes(peer) && peer.check.ok && peer.check.ids.includes(id)) {
+      peer.check.ok = false;
+      this.log(`Spot check: ${short(peer)} asked for a block it is being checked on. The check fails.`);
+    }
+    if (peer.held?.length || checks.length || this.beingChecked(id, now)) {
+      peer.held ??= [];
+      if (peer.held.length >= MAX_HELD) return peer.socket.destroy(); // far more than a node catching up asks for
+      peer.held.push(id);
+      return undefined;
+    }
+    return this.sendBlock(peer, id);
+  }
+
+  sendBlock(peer, id) {
+    const entry = this.chain.entries.get(id);
+    if (entry?.place !== undefined) this.relayed.out++;
+    return this.send(peer, TYPES.block, entry?.place === undefined ? undefined : this.chain.store.read(entry.place));
+  }
+
+  // Answers the requests held back, in order, as far as no check holds them any more: one block at a time, as a node reads them.
+  // All at once, big blocks would be more than may wait for one node (`maxUnsent`), and it would be cut off.
+  release(now = Date.now()) {
+    for (const peer of this.connections) {
+      const { socket } = peer;
+      while (peer.held?.length && !socket.writableNeedDrain && !this.checksFor(peer, now).length && !this.beingChecked(peer.held[0], now)) this.sendBlock(peer, peer.held.shift());
+      if (!peer.held?.length || !socket.writableNeedDrain || peer.draining) continue;
+      peer.draining = true;
+      socket.once('drain', () => { peer.draining = false; this.release(); });
+    }
   }
 
   // The reward addresses that count right now, each with the version of the node that announced it: the node is

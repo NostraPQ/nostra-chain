@@ -1,5 +1,6 @@
 // Looks for new blocks in separate threads, so the node can keep working.
-import { totalmem } from 'node:os';
+import { readFileSync } from 'node:fs';
+import { freemem, totalmem } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { encodeHeader, paymentsHash } from './block.js';
 import { concat } from './bytes.js';
@@ -12,13 +13,45 @@ const MINUTES = 30; // how much hashrate history to keep, one number a minute
 const KEEP_MINED = 100_000; // how many ids of blocks this node mined to remember
 const dayOf = time => new Date(time).toISOString().slice(0, 10); // the UTC date
 
+// RandomX's big table (fast mode) takes 2,080 MiB, 256 more while it is built, and the node checks blocks with 256 MiB of its own.
+// A system that has less than that left doesn't refuse it: Linux stops the whole program once the table fills up. So it is made
+// only on a computer with 4 GiB or more that, on Linux, has this much left right now (1.2.5).
+const ROOM = 2800 * 2 ** 20;
+// What this program can still take on Linux: what the system can hand out (MemAvailable: with the file cache it can give back, which
+// "free" memory leaves out), or less under a limit of its service or container. process.availableMemory() says only one of the two and
+// sees only the nearest group, so every group from this program's own up to the top is read here, of both kinds (cgroup v2 and v1).
+export function linuxLeft(read = path => readFileSync(path, 'utf8')) {
+  const text = path => { try { return read(path); } catch { return ''; } };
+  const number = path => { const said = text(path).trim(); return /^\d+$/.test(said) ? Number(said) : Infinity; }; // "max", or no such file: no limit
+  const kB = /^MemAvailable:\s+(\d+) kB/m.exec(text('/proc/meminfo'));
+  let left = kB ? Number(kB[1]) * 1024 : freemem();
+  for (const [, names, group] of text('/proc/self/cgroup').matchAll(/^\d+:([^:]*):(.*)$/gm)) {
+    const old = names.split(',').includes('memory');
+    if (names && !old) continue;
+    const top = old ? '/sys/fs/cgroup/memory' : '/sys/fs/cgroup', parts = group.split('/').filter(Boolean);
+    for (let n = parts.length; n >= 0; n--) {
+      const at = [top, ...parts.slice(0, n)].join('/');
+      const limit = old ? number(`${at}/memory.limit_in_bytes`) : Math.min(number(`${at}/memory.max`), number(`${at}/memory.high`));
+      const used = number(`${at}/${old ? 'memory.usage_in_bytes' : 'memory.current'}`);
+      if (limit === Infinity || used === Infinity) continue;
+      const cache = (old ? /^total_inactive_file (\d+)/m : /^inactive_file (\d+)/m).exec(text(`${at}/memory.stat`)); // given back when it is needed
+      left = Math.min(left, Math.max(0, limit - used + (cache ? Number(cache[1]) : 0)));
+    }
+  }
+  return left;
+}
+export function roomForTable({ total = totalmem(), left = process.platform === 'linux' ? linuxLeft() : Infinity } = {}) {
+  if (total < 4 * 2 ** 30) return { room: false, why: `this computer has ${Math.round(total / 2 ** 20).toLocaleString('en-GB')} MB of memory` };
+  return left >= ROOM ? { room: true } : { room: false, why: `only ${Math.round(left / 2 ** 20).toLocaleString('en-GB')} MB of memory are left here` };
+}
+
 export class Miner {
   // `paused()`: why mining should wait, or false: 'peers' when the node has no other node to talk to on a public network,
   // 'loading' while it is still loading the chain (node.js).
   // `behind()`: true while the node still has blocks to fetch from another node.
-  // `fast`: RandomX in fast mode (a 2,080 MiB dataset), by default on a computer with 4 GiB of memory or more.
-  constructor({ chain, queue, address, threads = 1, log = () => {}, paused = () => false, behind = () => false, now = Date.now, fast = totalmem() >= 4 * 2 ** 30 }) {
-    Object.assign(this, { chain, queue, address, log, paused, behind, now, fast });
+  // `fast`: RandomX in fast mode, with the big table: true, false, or (not given) if there is room for it when the first RandomX block comes.
+  constructor({ chain, queue, address, threads = 1, log = () => {}, paused = () => false, behind = () => false, now = Date.now, fast, roomFor = roomForTable }) {
+    Object.assign(this, { chain, queue, address, log, paused, behind, now, fast, roomFor });
     this.mode = null; // how it mines: 'scrypt', 'RandomX' (starting), then 'RandomX, fast' or 'RandomX, light' (from its threads)
     this.today = { day: dayOf(now()), closest: null, nearMisses: 0 }; // "best try" since 00:00 UTC (odds.js), on this computer only
     this.waiting = false;
@@ -97,6 +130,11 @@ export class Miner {
     const switched = chain.network.randomx;
     const key = switched && chain.tip.height + 1 >= switched.from ? chain.keyFor(chain.tip.height + 1, chain.tip) : null;
     // The work this job needs, said at once; the threads add 'fast' or 'light' when they start (a fast dataset takes seconds to build).
+    if (key && this.fast === undefined) {
+      const { room, why } = this.roomFor(); // once: later the table itself is what takes the room
+      this.fast = room;
+      if (!room) this.log(`Mining RandomX with the small table (256 MB): ${why}. The big one makes a thread about six times as fast, and needs a computer with 4 GB and about 2.8 GB free. It looks again at the next start.`);
+    }
     if (!key) this.mode = 'scrypt';
     else if (!this.mode?.startsWith('RandomX')) this.mode = 'RandomX';
     for (const worker of this.workers) worker.postMessage({ job, header, target: chain.nextTarget(chain.tip, time), key, fast: this.fast, threads: this.workers.length });

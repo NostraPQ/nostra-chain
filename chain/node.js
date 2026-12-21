@@ -17,7 +17,7 @@ const { version } = JSON.parse(readFileSync(new URL('./package.json', import.met
 // `reward`: an address this node announces for node rewards. `countNodes`: keep the node count (nodes.js), with its
 // settings, as the testnet's seed node does.
 // `trustProxy`: the API is behind a web server on this computer that writes each visitor's address (limits.js).
-export async function startNode({ network, folder, port, api, site, trustProxy, peers, mine, threads, faucet, reward, countNodes, log = () => {}, ...options }) {
+export async function startNode({ network, folder, port, api, site, trustProxy, peers, mine, threads, light, faucet, reward, countNodes, log = () => {}, ...options }) {
   const store = stopOnError(openStore(folder));
   let chain;
   let key;
@@ -94,7 +94,7 @@ export async function startNode({ network, folder, port, api, site, trustProxy, 
     await node.close();
     throw error;
   }
-  if (mine) node.miner = new Miner({ chain, queue, address: mine, threads, log, paused, behind: () => talk.behind() });
+  if (mine) node.miner = new Miner({ chain, queue, address: mine, threads, log, paused, behind: () => talk.behind(), ...(light && { fast: false }) });
   return node;
 }
 

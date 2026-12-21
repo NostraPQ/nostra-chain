@@ -180,7 +180,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
         state.account = who && !status.mining?.earned ? await get(`accounts/${who}`).catch(() => null) : null;
       }
     } catch (error) {
-      const lost = error.cause?.code === 'ECONNREFUSED' || error.name === 'TimeoutError';
+      const lost = error.name === 'TypeError' || error.name === 'TimeoutError'; // a TypeError is any broken connection
       state.error = lost ? `No node answers at ${host}:${port}. Is it running?${builtIn ? '' : ' (--api picks another port)'}` : error.message;
       if (state.connected) note('bad', red(`✕ ${state.error}`));
       state.connected = false;

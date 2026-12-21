@@ -4,10 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { parseArgs } from 'node:util';
 import { decodeAddress } from './address.js';
 import { startNode } from './node.js';
 import { QUICK, SEASON } from './nodes.js';
@@ -16,58 +14,46 @@ import { readProxy } from './socks.js';
 import { randomxProblem } from './randomx.js';
 import { leaveScreen, splash, startScreen, wantsScreen } from './screen.js';
 import { DEFAULT_NETWORK, maxBlockSizeOf, NETWORKS } from './rules.js';
-import { openWallet, readWallet } from './wallet-file.js';
-import { guide, help, addressFrom, banner, noMiningHint, optionProblem, statusLine } from './cli.js';
+import { askLine, openWallet, readWallet } from './wallet-file.js';
+import { guide, help, addressFrom, banner, noMiningHint, statusLine } from './cli.js';
+import { networkOf, NODE_OPTIONS, readOptions, settle, typedNetwork } from './options.js';
 import { readFileSync } from 'node:fs';
 
 const VERSION = JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8')).version;
 const argv = process.argv.slice(2);
-if (argv.includes('--help') || argv.includes('-h')) { console.log(help(NETWORKS[DEFAULT_NETWORK], DEFAULT_NETWORK)); process.exit(0); }
+if (argv.includes('--help') || argv.includes('-h')) { console.log(help(NETWORKS[typedNetwork(argv)], DEFAULT_NETWORK)); process.exit(0); }
 if (argv.includes('--version') || argv.includes('-v')) { console.log(`nostra ${VERSION}`); process.exit(0); }
-let parsed;
+const RUN = process.env.NOSTRA_LAUNCHER ? `nostra ${process.env.NOSTRA_COMMAND ?? 'node'}` : 'node start.js';
+let values;
 try {
-  parsed = parseArgs({
-  allowPositionals: true, // one address to mine to, after the options too: nostra mine --threads 1 0x...
-  options: {
-    network: { type: 'string', default: DEFAULT_NETWORK }, // or local, for trying things on one computer
-    port: { type: 'string' }, // where other nodes connect: 4300 unless told otherwise
-    api: { type: 'string' }, // 4310 unless told otherwise
-    peer: { type: 'string', multiple: true, default: [] }, // another node: a port on this computer, or an address like node.example.org:4300
-    links: { type: 'string' }, // protected links between nodes: prefer (with every node that can), require (only those), or off
-    'only-peers': { type: 'boolean', default: false }, // talk to the nodes given with --peer (or the seeds) and no others: don't look for more
-    public: { type: 'boolean', default: false }, // lets nodes on other computers connect
-    proxy: { type: 'string' }, // reach other nodes through a SOCKS5 proxy such as Tor, like socks5h://127.0.0.1:9050. Off unless given
-    reserve: { type: 'string', multiple: true, default: [] }, // the IP address of a known node: it always gets a place
-    places: { type: 'string', default: '64' }, // how many nodes may connect in at once
-    fill: { type: 'string', default: '1' }, // MB of a block this node's miner fills, up to the network's block size
-    reward: { type: 'string' }, // an address to announce for node rewards: other nodes see it, and the seed node counts its time up
-    'count-nodes': { type: 'boolean', default: false }, // keep the node count, as the seed node does (nodes.js)
-    'count-from': { type: 'string' }, // with --count-nodes: time before this moment doesn't count, like 2026-12-10T05:00:00Z
-    folder: { type: 'string' }, // where blocks are saved
-    mine: { type: 'string' }, // the address that gets the rewards
-    threads: { type: 'string', default: String(Math.min(64, Math.max(1, availableParallelism() - 1))) }, // all cores but one, at most 64 (1.2.4: 66+ cores didn't start)
-    faucet: { type: 'string' }, // a wallet file whose coins are given away
-    site: { type: 'string' }, // a website that may read the API, like https://nostra.sh
-    'trust-proxy': { type: 'boolean', default: false }, // the API is behind a web server that writes each visitor's address in X-Forwarded-For
-    plain: { type: 'boolean', default: false }, // log lines instead of the live screen when mining
-  },
-  });
-  parsed.values.mine = addressFrom(parsed.positionals, { mine: parsed.values.mine, command: process.env.NOSTRA_COMMAND });
+  // Everything that was typed is checked here, before anything is asked, said or started (1.2.5).
+  const read = readOptions(NODE_OPTIONS, argv, RUN);
+  read.values.mine = addressFrom(read.positionals, { mine: read.values.mine, command: process.env.NOSTRA_COMMAND });
+  values = settle(NODE_OPTIONS, read.values);
+  if (values.mine) {
+    try { decodeAddress(values.mine); } catch (error) {
+      throw new Error(`The address ${process.env.NOSTRA_LAUNCHER ? 'after nostra mine' : 'after --mine'} isn't right. ${error.message} Your wallet shows yours: ${process.env.NOSTRA_LAUNCHER ? 'nostra wallet address' : 'node wallet.js address'}`);
+    }
+  }
+  if (values['count-from'] !== undefined) {
+    if (!values['count-nodes']) throw new Error('--count-from only works together with --count-nodes.');
+    const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(values['count-from']) ? Date.parse(values['count-from']) : NaN;
+    if (!(at > 0)) throw new Error("The time after --count-from isn't right. Write it like 2026-12-10T05:00:00Z.");
+  }
+  if (values.proxy !== undefined) readProxy(values.proxy);
+  if (values.proxy !== undefined && values.public) throw new Error('--proxy and --public do not go together: a node that hides behind a proxy cannot also accept other nodes.');
+  for (const address of values.reserve) if (!isIP(address)) throw new Error('--reserve must be an IP address, like 203.0.113.7.');
+  for (const peer of values.peer) readPeer(peer);
+  if (values.port === values.api) throw new Error(`--port and --api can't both be ${values.port}: other nodes and the API need a port each.`);
 } catch (error) {
-  console.error(optionProblem(error));
+  console.error(error.message);
   process.exit(1);
 }
-const { values } = parsed;
 const time = () => new Date().toTimeString().slice(0, 8);
 const say = message => console.log(`${time()}  ${message}`);
-const number = (name, text, max) => {
-  if (!/^\d+$/.test(text) || Number(text) < 1 || Number(text) > max) throw new Error(`--${name} must be a number from 1 to ${max}.`);
-  return Number(text);
-};
 const ask = async question => {
   const reader = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = (await reader.question(question)).trim().toLowerCase();
-  reader.close();
+  const answer = (await askLine(reader, question, undefined, 'Stopped. Nothing was started.')).trim().toLowerCase();
   return answer === '' || answer.startsWith('y');
 };
 
@@ -105,8 +91,7 @@ const log = message => {
 let node = null;
 let folder = null;
 try {
-  const network = Object.hasOwn(NETWORKS, values.network) && NETWORKS[values.network];
-  if (!network) throw new Error(`--network must be one of: ${Object.keys(NETWORKS).join(', ')}.`);
+  const network = networkOf(values.network);
   // A system this release has no RandomX addon for follows the chain only until the switch (1.2.4).
   const rxProblem = network.randomx ? randomxProblem({ hash: Boolean(values.mine) }) : null; // a miner also checks the test vector
   if (rxProblem) {
@@ -115,40 +100,15 @@ try {
     console.error(`Warning: ${rxProblem}\nThis node follows the chain only until block ${at}, where RandomX starts.`);
   }
   await offerWallet(values.network);
-  if (values.mine) {
-    try {
-      decodeAddress(values.mine);
-    } catch (error) {
-      throw new Error(`The address ${process.env.NOSTRA_LAUNCHER ? 'after nostra mine' : 'after --mine'} isn't right.\n${error.message}\nYour wallet shows yours: ${process.env.NOSTRA_LAUNCHER ? 'nostra wallet address' : 'node wallet.js address'}`);
-    }
-  }
-  if (values.reward) {
-    try {
-      decodeAddress(values.reward);
-    } catch (error) {
-      throw new Error(`The address after --reward isn't right.\n${error.message}`);
-    }
-  }
-  let countFrom = 0;
-  if (values['count-from'] !== undefined) {
-    if (!values['count-nodes']) throw new Error('--count-from only works together with --count-nodes.');
-    countFrom = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(values['count-from']) ? Date.parse(values['count-from']) : NaN;
-    if (!(countFrom > 0)) throw new Error("The time after --count-from isn't right. Write it like 2026-12-10T05:00:00Z.");
-  }
+  const countFrom = values['count-from'] === undefined ? 0 : Date.parse(values['count-from']);
   const proxy = values.proxy === undefined ? null : readProxy(values.proxy);
-  if (proxy && values.public) throw new Error('--proxy and --public do not go together: a node that hides behind a proxy cannot also accept other nodes.');
-  for (const address of values.reserve) if (!isIP(address)) throw new Error('--reserve must be an IP address, like 203.0.113.7.');
-  if (values.links && !['off', 'prefer', 'require'].includes(values.links)) throw new Error('--links must be prefer, require or off.');
   // The network's own seed nodes, when no --peer is given. In Veil mode (--proxy, from 1.2.2) its onion seeds: through Tor only
   // they can be reached (rules.js ONION_SEEDS).
   const peers = values.peer.length ? values.peer : (proxy && network.onionSeeds?.length ? network.onionSeeds : network.seeds ?? []);
   // Nodes we connect to by IP address get a reserved place too, for when they connect to us.
   const reserve = [...values.reserve, ...peers.map(peer => readPeer(peer).host).filter(host => isIP(host) && host !== '127.0.0.1')];
-  const port = number('port', values.port ?? String(network.port), 65535);
-  const api = number('api', values.api ?? String(network.api), 65535);
-  const threads = number('threads', values.threads, 64);
-  const maxInbound = number('places', values.places, 1000);
-  const fill = Math.min(number('fill', values.fill, 64) * 1_000_000, maxBlockSizeOf(network)); // a block rule caps it anyway
+  const [port, api, threads, maxInbound] = [values.port, values.api, values.threads, values.places].map(Number);
+  const fill = Math.min(Number(values.fill) * 1_000_000, maxBlockSizeOf(network)); // a block rule caps it anyway
   folder = values.folder ?? join(process.env.NOSTRA_DATA ?? join(import.meta.dirname, 'data'), `${values.network}-${port}`);
   showScreen = wantsScreen(values);
   if (showScreen) splash('Opening the chain…');
@@ -169,6 +129,7 @@ try {
     site: values.site,
     trustProxy: values['trust-proxy'],
     threads,
+    light: values.light,
     fill,
   });
   if (!showScreen) console.log(banner({ network, version: VERSION, address: values.mine, reward: values.reward, threads, port, api, folder, public: values.public }));
@@ -241,6 +202,7 @@ function friendly(error) {
     const which = error.port ? `Port ${error.port}` : 'A port this node needs';
     return `${which} is already in use. Is another Nostra node running on this computer? Stop it first, or choose other ports with --port and --api.`;
   }
+  if (error.syscall !== 'listen' && ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EROFS', 'EEXIST'].includes(error.code)) return `Can't use ${error.path ?? folder} (${error.code === 'EACCES' || error.code === 'EPERM' ? 'no permission' : error.code === 'EROFS' ? 'the disk is read-only' : 'it is not a folder, or the folder above it is missing'}). Choose another place for the blocks with --folder.`;
   if (error.code === 'EACCES') return `No permission to use port ${error.port ?? ''}. Choose a port above 1024 with --port and --api.`;
   if (error.code === 'ENOSPC') return 'The disk is full, so the node can\'t save blocks. Free some space and start again.';
   return error.message;

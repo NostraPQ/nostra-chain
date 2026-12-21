@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-Version 1.2.4 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
+Version 1.2.5 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
 
 ## Mine
 
@@ -40,6 +40,7 @@ nostra mine
 | `nostra tx <id>` | Shows one payment and checks both of its signatures on this computer |
 | `nostra watch` | The live screen of a node that's already running |
 | `nostra version` | The installed version |
+| `nostra help [command]` | Every command and option, or from 1.2.5 one command's own: `nostra help watch`, `nostra help wallet send` |
 | `nostra update` | From 1.2.1: updates to the newest release, checked against nostra.sh's `SHA256SUMS-mainnet`. `--check` only says whether there is one. On Windows it changes nothing and prints the installer's line |
 
 The chain is kept in `~/nostra/data` and the wallet in `~/nostra/wallet.json`, so an update never touches them. Wallets with a name of their own are kept in a `wallets` folder next to it. Running the install line again updates it, and from 1.2.1 so does `nostra update`.
@@ -56,9 +57,9 @@ The wallet is a file locked with your password. The keys inside never leave this
 | `nostra wallet use savings` | Makes `savings` the default wallet. For one command, add `--wallet savings` (or `-w savings`) |
 | `nostra wallet overview` | One table of every wallet: balance, what can be spent now, and what is on its way in or out |
 | `nostra wallet address` | Your address |
-| `nostra wallet receive [amount]` | Your address with a QR code. With an amount, the code holds a payment link (`nostra:0x…?amount=1.5`) |
+| `nostra wallet receive [amount]` | Your address with a QR code. With an amount, the code holds a payment link (`nostra:0x…?network=mainnet&amount=1.5`; the network from 1.2.5) |
 | `nostra wallet balance` | The balance, what can be spent now, payments waiting and blocks mined |
-| `nostra wallet send <address> <amount>` | Shows the payment, the fee, the total and what's left, and sends only after you say yes. Then it watches until the payment is in a block. The address can be a payment link. `transfer` is the same |
+| `nostra wallet send <address> <amount>` | Shows the payment, the fee, the total and what's left, and sends only after you say yes. Then it watches until the payment is in a block. The address can be a payment link: put it in quotes, since a terminal cuts it at the `&`. On Windows quotes may not help: write the address and the amount as two words. A link that names a network is paid only on that network (from 1.2.5). `transfer` is the same |
 | `nostra wallet resend <id>` | Sends the same signed payment again, for one the network lost. It can only go in once |
 | `nostra wallet history` | Payments in and out, newest first, each with the start of its id. `--all` for every one the node lists |
 | `nostra wallet tx <id>` | One payment: its status, block and confirmations, who paid whom, the fee, and both signatures checked on this computer. The first characters of the id are enough. `nostra tx <id>` is the same |
@@ -75,7 +76,7 @@ Every key the wallet will ever use comes from the 24 words, so they bring back t
 
 **Sending.** In a terminal, `send` shows where the payment goes, the amount, the fee, the total and what's left, and asks. After a yes it signs, sends, and shows a live line until the payment is in a block, then the block and a link to that network's explorer. Ctrl+C only stops the watching: the payment is already with the node. `--no-wait` skips the watching.
 
-**Scripts.** `--json` gives the answer as JSON on `list`, `overview`, `address`, `receive`, `balance`, `history`, `tx` and `send`. Amounts are text like `"2.5"`, in N. `send --yes` sends without asking (from 1.2.4, through a node on another computer, paying the same address the same amount again within about three days also needs `--repeat`) and returns the payment's id at once, or with `--wait` once it's in a block. With `--json`, a problem is one line of JSON on the error output, like `{"error":"…"}`, and the exit code is 1. From 1.2.4 `tx --json` has `verdict`: `valid`, `invalid`, `keys-from-node` (both signatures are valid with keys the node gave after a key change, which aren't checked against the address) or `not-checked`; `tx` exits with 1 for `invalid` or when the node's answer differs from the signed payment, and with 2 for `keys-from-node` or `not-checked` (the node gave no keys). The password can come from `NOSTRA_PASSWORD`.
+**Scripts.** `--json` gives the answer as JSON, from 1.2.5 on every command (`new`, `restore`, `export-backup` and `change-keys` too; `--words` has none). From 1.2.5 a command stops with exit code 1 at an option, a value or a word it doesn't use, where it was ignored before, and `balance`, `overview` and `history` have `"synced": false` while the node is still catching up. Amounts are text like `"2.5"`, in N. `send --yes` sends without asking (from 1.2.4, through a node on another computer, paying the same address the same amount again within about three days also needs `--repeat`) and returns the payment's id at once, or with `--wait` once it's in a block. With `--json`, a problem is one line of JSON on the error output, like `{"error":"…"}`, and the exit code is 1. From 1.2.4 `tx --json` has `verdict`: `valid`, `invalid`, `keys-from-node` (both signatures are valid with keys the node gave after a key change, which aren't checked against the address) or `not-checked`; `tx` exits with 1 for `invalid` or when the node's answer differs from the signed payment, and with 2 for `keys-from-node` or `not-checked` (the node gave no keys). The password can come from `NOSTRA_PASSWORD` and the 24 words for `restore` from `NOSTRA_WORDS`, or, from 1.2.5, both from a pipe, one line for each question.
 
 ```bash
 nostra wallet overview --json
@@ -85,7 +86,11 @@ nostra wallet overview --json
 nostra wallet send 0x… 2.5 --wallet savings --yes --wait --json
 ```
 
-**When something is wrong** it says so in plain words and sends nothing: no node answers, the password is wrong, there isn't enough N (with how much is short), the address isn't a Nostra address, or the node is on another network.
+**When something is wrong** it says so in plain words and sends nothing: no node answers, the password is wrong, there isn't enough N (with how much is short), the address isn't a Nostra address, or the node is on another network. One exception: if the node's answer gets lost after the payment left, it says that the payment may have been sent, and how to send the same one again. From 1.2.5 it also signs nothing through a node that is still catching up.
+
+**The list of sent payments.** Next to a wallet file stands `<wallet file>.sent.json`: the payments this wallet signed, so `resend` can send one again and `send` can warn before a second one. It holds no secret. Keep it: when it can't be read, `send` stops and says so (from 1.2.5) instead of starting a new one. A payment whose answer never came is marked there: from 1.2.5, starting the same payment again says that the first one arrived, and `--repeat` pays a second time. A file that ends in `.lock` stands there only while the list is written.
+
+**Checked files.** Before an address is shown to be paid to, a wallet file is opened once with its password, which proves that the address is its own. From 1.2.5 the list of checked files is in your home folder (`.nostra/checked-wallets`), not beside the wallet, so it can't come along with a file somebody gives you. It holds no secret. Files checked before 1.2.5 are asked about once more; without a password a script gets the address as before, with a warning and `"checked": false` in `--json`.
 
 A wallet file from before 0.3.1 still works for everything except the 24 words, which it doesn't have. On the mainnet it also can't change keys or use changed keys: key changes are kept for each network, and one wallet file serves both.
 
@@ -267,6 +272,7 @@ Behind a web server, such as Caddy, start the node with `--trust-proxy`: the fau
 | | `--count-from` | With `--count-nodes`: time before this moment doesn't count, and no address is listed before it. Written like `2027-01-01T00:00:00Z` | none |
 | | `--mine` | Mines, and sends the rewards to this address | off |
 | | `--threads` | How many threads mine | All cores but one |
+| | `--light` | From 1.2.5: mines RandomX with a table of 256 MB instead of 2 GB, about a sixth of the speed. The miner takes the small one by itself on a computer with less than 4 GB, or (Linux) with less than about 2.8 GB left, counting what the system can still give and the memory limits of its service or container. For the big one under a limit: 4 GB, with about 3 GB really free. It looks once, at the first RandomX block after a start | off |
 | | `--fill` | How many MB of each block this node's miner fills with payments, up to the network's 4 MB block size. Not a rule of blocks: other nodes take blocks up to 4 MB either way | 1 |
 | | `--faucet` | A wallet file whose N are given away | off |
 | | `--site` | A website that may read the API, like `https://nostra.sh` | none |
@@ -279,22 +285,25 @@ Behind a web server, such as Caddy, start the node with `--trust-proxy`: the fau
 | | `--network` | Must be the same as the node's | `mainnet` |
 | | `--fee` | The fee, in N | The lowest for the payment's size |
 | | `--yes` | `send`: don't ask first | off |
+| | `--name` | `new`, `create`, `restore`: the new wallet's name | `main` |
+| | `--all` | `history`: every payment the node lists | the newest 20 |
+| | `--words` | `export-backup`: shows the 24 words | off |
 | | `--again` | `send`: sends though an older payment may still go in. It covers `--repeat` too | off |
 | | `--repeat` | `send`: pays the same address the same amount again, on purpose. Asked for when the wallet uses a node on another computer (from 1.2.4). The warning about an older payment that got lost stays on | off |
 | | `--wait`, `--no-wait` | `send`: watch until the payment is in a block, or don't | watches in a terminal |
 | | `--json` | The answer as JSON | off |
 
-For scripts, the wallet also reads the password from `NOSTRA_PASSWORD`. `NOSTRA_DATA` changes the folder that holds the chain, `NOSTRA_WALLET` the main wallet's file and `NOSTRA_WALLETS` the folder for wallets with a name (the `nostra` command sets the first two inside `~/nostra`).
+These are all of them: from 1.2.5 the programs, their help texts and their checks read them from one table, `options.js`. For scripts, the wallet also reads the password from `NOSTRA_PASSWORD`. `NOSTRA_DATA` changes the folder that holds the chain, `NOSTRA_WALLET` the main wallet's file and `NOSTRA_WALLETS` the folder for wallets with a name (the `nostra` command sets the first two inside `~/nostra`).
 
 If a node can't start, it says why in plain words: a Node.js older than 22, a port that's already in use, or an address that isn't right. Without an answer from the seed nodes it starts all the same, says so, and keeps trying. It exits with 1 when it couldn't start and 2 when it stopped because of an error, so a service manager knows when to start it again.
 
 ## API
 
-Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100,000,000. Times are seconds since 1970. Errors look like `{ "error": "..." }`. Web pages can read it only from `localhost`, or from the website set with `--site`. A request that a web page sends (it has an `Origin` or `Sec-Fetch-Site` header) to `POST /api/payments`, `/api/keys`, `/api/bridge` or `/api/work` must be `application/json`, or it gets 415. `POST /api/faucet` wants `application/json` from everyone.
+Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100,000,000. Times are seconds since 1970. Errors look like `{ "error": "..." }`. From 1.2.5 a payment that waits its turn outside the queue also has `"held": true`: it goes in by itself, so don't make a new one. `HEAD` is answered like `GET`, without the body, and words after an address that takes none (`/api/status/height`) get 404 instead of being ignored. Web pages can read it only from `localhost`, or from the website set with `--site`. A request that a web page sends (it has an `Origin` or `Sec-Fetch-Site` header) to `POST /api/payments`, `/api/keys`, `/api/bridge` or `/api/work` must be `application/json`, or it gets 415. `POST /api/faucet` wants `application/json` from everyone.
 
 | Request | Answer |
 |---|---|
-| `GET /api/status` | `{ network, genesis, height, tip, difficulty, peers, peerVersions, links, known, nodeKey, sync, synced, miningPaused, loading, waiting, refusedTries, relayed, public, veil, minFee, feePerKB, tagged, features, mining, uptime }`. `tagged` (from 1.2.0) is `{ last, count }`: of the newest `last` blocks (360 at most), how many a 1.2.0 miner made. `sync` is `{ work, best, height, exact, pace }`: this node's chain work and the most any peer reports, for the sync bar, and from 1.2.2 the network's height and the blocks a minute this node adds, for "block X of about Y, about N min left". Nodes don't announce heights, so `height` is the newest checked header's height plus one block for every 60 s since its time; `exact` is true once that header is under 10 block times old. `peerVersions` (from 1.2.2) counts the connected nodes by the version each one announced, never with an address. `links` is `{ mode, protected, plain }`: how many of its connections are protected. `known` is how many addresses of other nodes it remembers, and `nodeKey` is the name of its node key. `relayed` is `{ in, out }`: blocks downloaded from peers and sent to peers since the start. `public` says whether other computers may connect, and `veil` whether this node reaches other nodes only through a proxy (Veil mode). On the mainnet and the testnet, `miningPaused` is true while the node has no other node, or still loads the chain (then `loading` is true too), whether or not it mines. `mining` is `{ address, hashrate, average, history, threads, mode, reward, best, blocks, thisNode, earned, spendable, nextUnlock }` when the node mines, else `null`. `mode` (from 1.1.0) is how it mines: `scrypt`, `RandomX, fast` or `RandomX, light`. `reward` is what the next block pays its miner, and `best` (from 1.1.0) is `{ day, closest, nearMisses }`: since 00:00 UTC, the closest try in percent of a block (`null` before the first) and the tries worth at least 0.1% of a block: `blocks` counts every block paying the address, `thisNode` the ones this node mined since it started, and `history` is the hashrate for each of the last 30 minutes. Blocks in `/api/blocks` this node mined have `thisNode: true`. `minFee` is the lowest fee for a payment with keys. `features` is `{ keyChange, keysOnce }` |
+| `GET /api/status` | `{ network, genesis, height, tip, difficulty, peers, peerVersions, links, known, nodeKey, sync, synced, miningPaused, loading, waiting, refusedTries, relayed, public, veil, minFee, feePerKB, tagged, features, mining, uptime }` and, from 1.2.5, `catchingUp`: true while the node loads the chain, or when a header it checked itself proves more blocks. `synced` also turns false on another node's word alone; that can't start `catchingUp`, only keep it on for up to 10 minutes after a start. `tagged` (from 1.2.0) is `{ last, count }`: of the newest `last` blocks (360 at most), how many a 1.2.0 miner made. `sync` is `{ work, best, height, exact, pace }`: this node's chain work and the most any peer reports, for the sync bar, and from 1.2.2 the network's height and the blocks a minute this node adds, for "block X of about Y, about N min left". Nodes don't announce heights, so `height` is the newest checked header's height plus one block for every 60 s since its time; `exact` is true once that header is under 10 block times old. `peerVersions` (from 1.2.2) counts the connected nodes by the version each one announced, never with an address. `links` is `{ mode, protected, plain }`: how many of its connections are protected. `known` is how many addresses of other nodes it remembers, and `nodeKey` is the name of its node key. `relayed` is `{ in, out }`: blocks downloaded from peers and sent to peers since the start. `public` says whether other computers may connect, and `veil` whether this node reaches other nodes only through a proxy (Veil mode). On the mainnet and the testnet, `miningPaused` is true while the node has no other node, or still loads the chain (then `loading` is true too), whether or not it mines. `mining` is `{ address, hashrate, average, history, threads, mode, reward, best, blocks, thisNode, earned, spendable, nextUnlock }` when the node mines, else `null`. `mode` (from 1.1.0) is how it mines: `scrypt`, `RandomX, fast` or `RandomX, light`. `reward` is what the next block pays its miner, and `best` (from 1.1.0) is `{ day, closest, nearMisses }`: since 00:00 UTC, the closest try in percent of a block (`null` before the first) and the tries worth at least 0.1% of a block: `blocks` counts every block paying the address, `thisNode` the ones this node mined since it started, and `history` is the hashrate for each of the last 30 minutes. Blocks in `/api/blocks` this node mined have `thisNode: true`. `minFee` is the lowest fee for a payment with keys. `features` is `{ keyChange, keysOnce }` |
 | `GET /api/blocks?before=<height>&limit=20` | Newest first: `[{ height, id, time, miner, payments, size, difficulty, reward, took, tag }]`, where `payments` is a count (with the bridge's items, from 1.1.0) and `took` is the seconds since the block before. The list in `/api/blocks/:heightOrId` has payments only. `tag` (from 1.2.0) is `true` when a 1.2.0 miner made the block (see docs/protocol.md, section 9), else left out |
 | `GET /api/blocks/:heightOrId` | The same, where `payments` is the list, plus `{ previous, paymentsHash, number }` |
 | `GET /api/payments/:id` | `{ id, kind, from, to, amount, fee, nonce, generation, height, time, confirmations }`. `kind` is `payment` or `keyChange`. `generation` is the key generation that signed it, once it's in a block. `height` and `time` are `null` while it waits |
@@ -303,7 +312,7 @@ Amounts and difficulty are strings. Amounts are in the smallest unit: 1 N is 100
 | `GET /api/accounts?page=1&limit=20` | `{ total, accounts: [{ address, balance, payments, mined }] }`, biggest balance first |
 | `GET /api/accounts/:address` | `{ address, balance, spendable, nonce, nextNonce, keysStored, generation, keyChangeWaiting, refusedTries, lastSent, payments, count, sent, mined, balances }`. `lastSent` (from 1.1.0) is the newest payment or key change this address sent that is in a block, in the same form as `payments`, also when it is older than the 50 there, or `null`. `sent` is every amount this address has paid out in blocks, added up, fees not counted. `payments` holds the newest 50, waiting ones first. `refusedTries` is the number of payments from this address that this node refused because they didn't have two valid signatures (see "Refused tries"). Once `keysStored` is true, sign the short form |
 | `GET /api/stats` | Mining power, block time, miners and totals for the explorer |
-| `GET /api/charts/day` | Points for the explorer's charts. Also `week` and `all`, and from 1.2.3 `?span=week` |
+| `GET /api/charts/day` | Points for the explorer's charts. Also `week` and `all`, and from 1.2.3 `?span=week`. Another span gets 400 (404 before 1.2.5) |
 | `GET /api/search?q=` | Blocks, payments and addresses that match |
 | `POST /api/payments` | Send `{ "payment": "<hex>" }`. Answers `{ id }` |
 | `POST /api/keys` | Send `{ "change": "<hex>" }`, a signed key change. Answers `{ id, generation }` |
@@ -395,6 +404,7 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `work.js` | Mining from a web page |
 | `limits.js` | How often a visitor can ask, without saving who they are |
 | `api.js`, `node.js`, `start.js`, `start-node.js`, `wallet.js`, `wallet-file.js`, `wallet-store.js`, `screen.js`, `watch.js`, `style.js` | The API, the node, the commands and the live screen |
+| `options.js` | Every command and option of the command line: what is read, what is refused and what the help says |
 | `update.js` | `nostra update` |
 | `socks.js` | Veil mode's proxy |
 | `believable.js` | The highest block the terminal wallet believes from a node on another computer |
@@ -403,7 +413,7 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `stats.js` | Numbers for the explorer: charts, search, account and miner lists |
 | `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, the encrypted key backup that wallet files from before 0.3.1 use, and the QR code, the same as the wallet app's |
 
-Run the tests with `npm test` in the top folder: 444 tests, about 13 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
+Run the tests with `npm test` in the top folder: 502 tests, about 30 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
 
 ## Versions
 

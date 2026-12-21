@@ -3,8 +3,9 @@
 //   the first terminal wallet file (before 0.3.1): `backup` holds the first keys, and after each key change the new
 //   keys are added to `later`, so generation 1 is later[0]. It still works, but has no 24 words.
 import { createHash } from 'node:crypto';
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import * as nodePath from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { ml_dsa65 } from '../vendor/post-quantum/ml-dsa.js';
@@ -17,15 +18,65 @@ import { isVault, openVault } from './vault.js';
 const RUN = process.env.NOSTRA_LAUNCHER ? 'nostra wallet' : 'node wallet.js';
 
 // Reads a line without showing it (a password, or the 24 words). NOSTRA_PASSWORD stands in for scripts and tests.
-export async function askHidden(question, fromEnv = process.env.NOSTRA_PASSWORD) {
+export async function askHidden(question, fromEnv = process.env.NOSTRA_PASSWORD, variable = 'NOSTRA_PASSWORD') {
   if (fromEnv) return fromEnv;
   process.stderr.write(question);
+  if (!process.stdin.isTTY) {
+    const line = await pipedLine();
+    process.stderr.write('\n');
+    if (line === null) throw new Error(`There is nobody to ask here, and ${variable} isn't set. In a script, set it before the command.`);
+    return line;
+  }
   const hidden = new Writable({ write: (chunk, encoding, done) => done() });
   const reader = createInterface({ input: process.stdin, output: hidden, terminal: true });
-  const answer = await reader.question('');
-  reader.close();
+  const answer = await askLine(reader, '');
   process.stderr.write('\n');
   return answer;
+}
+
+// The next line of what is piped in, or null after the last one (1.2.5). Each question had a reader of its own, and the first one took every
+// line that was there, so `printf 'password\npassword\n' | nostra wallet new` stopped at the second question.
+let piped = '', pipeEnded = false, pipeRead = false;
+async function pipedLine() {
+  const { stdin } = process;
+  if (!pipeRead) stdin.setEncoding('utf8'); // once: it keeps a letter that comes in two pieces
+  pipeRead = true;
+  while (!piped.includes('\n') && !pipeEnded) {
+    if (stdin.readableEnded || stdin.destroyed) { pipeEnded = true; break; }
+    const more = await new Promise(done => {
+      const on = { data: chunk => end(chunk), end: () => end(null), error: () => end(null), close: () => end(null) };
+      const end = chunk => { for (const name in on) stdin.off(name, on[name]); stdin.pause(); stdin.unref?.(); done(chunk); }; // a pipe that stays open doesn't keep the program running
+      for (const name in on) stdin.on(name, on[name]);
+      stdin.ref?.();
+      stdin.resume();
+    });
+    if (more === null) pipeEnded = true; else piped += more;
+    if (piped.length > 1_000_000) throw new Error('What is piped in is far too long for an answer.');
+  }
+  if (!piped) return null;
+  const at = piped.indexOf('\n'), line = at < 0 ? piped : piped.slice(0, at);
+  piped = at < 0 ? '' : piped.slice(at + 1);
+  return line.replace(/\r$/, '');
+}
+
+// One answer from `reader`, which is closed then. Ctrl+C and Ctrl+D stop the command with a line in plain words, and so does a script
+// with nothing to type, instead of waiting for an answer that never comes (1.2.5: Node ended with its own warning).
+export async function askLine(reader, question, nobody = 'There is nobody to ask here.', stopped = 'Stopped. Nothing was sent or changed.') {
+  if (reader.input === process.stdin && !process.stdin.isTTY) {
+    reader.close();
+    process.stderr.write(question);
+    const line = await pipedLine();
+    process.stderr.write('\n');
+    if (line === null) throw new Error(nobody);
+    return line;
+  }
+  let why = process.stdin.isTTY ? stopped : nobody;
+  reader.once('SIGINT', () => { why = stopped; reader.close(); });
+  const answer = await Promise.race([reader.question(question).catch(() => null), new Promise(done => reader.once('close', () => done(null)))]);
+  reader.close();
+  if (answer !== null) return answer;
+  process.stderr.write('\n');
+  throw new Error(why);
 }
 export const askPassword = question => askHidden(question);
 
@@ -71,15 +122,25 @@ export function checkOwn(wallet, secret) {
   return secret;
 }
 
-// Wallet files this program has seen open with their password, by the SHA-256 of their bytes, in a list beside them
-// (.checked-wallets). A file made here, or checked once, isn't asked about again; a file that changes is checked again.
-const listOf = file => join(dirname(resolve(file)), '.checked-wallets');
+// Wallet files this program has seen open with their password, by the SHA-256 of their bytes. A file made here, or checked once,
+// isn't asked about again; a file that changes is checked again. The list is this user's own, in the home folder and never beside
+// the wallet: whoever hands over a folder with a wallet file could put a list next to it (up to 1.2.4 that one, .checked-wallets,
+// counted). Without a place for it, every file is unchecked.
+export function checkedList(home = homedir(), path = nodePath) {
+  if (!path.isAbsolute(home)) throw new Error('This user has no home folder.'); // else it would be the folder this is started in
+  return path.join(home, '.nostra', 'checked-wallets');
+}
 const sumOf = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 export function isChecked(file) {
-  try { return readFileSync(listOf(file), 'utf8').split('\n').includes(sumOf(file)); } catch { return false; }
+  try { return readFileSync(checkedList(), 'utf8').split('\n').includes(sumOf(file)); } catch { return false; }
 }
 export function markChecked(file) {
-  try { if (!isChecked(file)) appendFileSync(listOf(file), `${sumOf(file)}\n`, { mode: 0o600 }); } catch { /* checked again next time */ }
+  if (isChecked(file)) return;
+  try {
+    const list = checkedList();
+    mkdirSync(nodePath.dirname(list), { recursive: true, mode: 0o700 });
+    appendFileSync(list, `${sumOf(file)}\n`, { mode: 0o600 });
+  } catch { /* checked again next time */ }
 }
 
 // The keys for a key generation (0 until the first key change). With the 24-word kind, every generation comes from

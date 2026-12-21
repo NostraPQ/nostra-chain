@@ -44,6 +44,10 @@ function badSignature(cheat) {
 }
 
 export const STALE_BLOCKS = 10; // blocks after a key change in which old-key payments are refused without a strike (1.2.4)
+const STALE_KEYS = 3; // ... and how many of the keys changed in that time are tried
+
+// `held`: refused for now, but this node keeps it, and it can go in by itself.
+const kept = refused => { refused.message += ' It is held for up to 10 minutes, and goes in when the payments before it do.'; refused.held = true; };
 
 export class Queue {
   constructor(chain, { maxSize = MAX_SIZE, fill = DEFAULT_FILL, maxHeld = MAX_HELD } = {}) {
@@ -121,11 +125,13 @@ export class Queue {
     return payment;
   }
 
-  // True if `address` changed keys in one of the last STALE_BLOCKS blocks (1.2.4).
-  recentKeyChange(address) {
+  // The keys `address` had until a key change of the last STALE_BLOCKS blocks, newest first. From 1.2.5 all of them, at most
+  // STALE_KEYS: an account can change keys more than once in that time, and a node one block behind doesn't know any of it.
+  recentKeys(address) {
     const history = this.chain.history.get(address) ?? [], since = this.chain.tip.height - STALE_BLOCKS;
-    for (let at = history.length - 1; at >= 0 && history[at].height > since; at--) if (history[at].kind === 'keyChange' && history[at].from === address) return true;
-    return false;
+    let changes = 0;
+    for (let at = history.length - 1; at >= 0 && history[at].height > since; at--) if (history[at].kind === 'keyChange' && history[at].from === address) changes++;
+    return changes ? this.chain.account(address).keys.slice(-1 - Math.min(changes, STALE_KEYS), -1).reverse() : [];
   }
 
   verify(payment, print, checked, beforeCheck) {
@@ -141,15 +147,13 @@ export class Queue {
       // Signed with the keys this account had until a key change of the last STALE_BLOCKS blocks: a node that hadn't seen the
       // key change yet could honestly pass it on, so it is refused without counting against anyone (before
       // 1.2.4 honest nodes were banned for it). One more check, only in that short window.
-      if (!own && !checked && this.recentKeyChange(payment.from)) { // payments from outside, not the queue's own re-checks
-        const keys = this.chain.account(payment.from).keys;
-        beforeCheck?.(); // a second check: charged again
+      if (!own && !checked) for (const keys of this.recentKeys(payment.from)) { // payments from outside, not the queue's own re-checks
+        beforeCheck?.(); // another check: charged again
         this.checks++;
-        if (keys.length >= 2 && checkSignatures(payment, this.chain.network, keys.at(-2))) {
-          if (this.stale.size >= MAX_REFUSED) this.stale.delete(this.stale.values().next().value);
-          this.stale.add(print); // the same bytes again cost no check
-          throw staleKeys();
-        }
+        if (!checkSignatures(payment, this.chain.network, keys)) continue;
+        if (this.stale.size >= MAX_REFUSED) this.stale.delete(this.stale.values().next().value);
+        this.stale.add(print); // the same bytes again cost no check
+        throw staleKeys();
       }
       if (this.refused.size >= MAX_REFUSED) this.refused.delete(this.refused.keys().next().value);
       this.refused.set(print, { from: payment.from, generations: this.chain.account(payment.from).keys.length });
@@ -171,12 +175,12 @@ export class Queue {
     // Only from an account that could pay for it, so new empty accounts can't fill the room for free.
     if (amount + fee > account.spendable) return;
     const mine = this.held.get(from) ?? new Map();
+    if (mine.get(nonce)?.id === payment.id) return kept(refused); // the same one again: it is still held (1.2.5)
     if (mine.has(nonce) || mine.size >= HELD_PER_SENDER || this.heldCount >= this.maxHeld) return;
     this.verify(payment, print, false, beforeCheck); // the API's budget counts held payments too
-    mine.set(nonce, { bytes: payment.bytes, at: Date.now() });
+    mine.set(nonce, { id: payment.id, bytes: payment.bytes, at: Date.now() });
     this.held.set(from, mine);
-    refused.message += ' It is held for up to 10 minutes, and goes in when the payments before it do.';
-    refused.held = true;
+    kept(refused);
   }
 
   // Held payments that are now next in their sender's line go into the queue, in order.

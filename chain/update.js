@@ -88,6 +88,15 @@ export async function update({
 }) {
   const base = given.replace(/\/+$/, ''); // a trailing / would give // in every address
   try {
+    if (args.includes('--help') || args.includes('-h')) {
+      log(`nostra update: brings Nostra to the newest release. Your chain and your wallet are kept.
+
+  nostra update              download it, check its SHA-256, and put it in place
+  nostra update --check      only say if there is a newer release
+
+On Windows it changes nothing and gives you the line to run.`);
+      return 0;
+    }
     const check = args.includes('--check');
     const unknown = args.filter(arg => arg !== '--check');
     if (unknown.length) stop(`nostra update doesn't know ${unknown.join(' ')}. It takes --check, or nothing.`);
