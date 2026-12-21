@@ -44,7 +44,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.2.3 and 1.2.4.
+This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.2.3, 1.2.4 and 1.2.5.
 The testnet has needed the same code (1.1.0-rc1 or later) since its block 16,100.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
@@ -95,6 +95,14 @@ Protected:
   and by this computer's clock when it uses a node on another computer: such a node's word that a payment is in a block
   doesn't count. Paying the same address the same amount again asks first (scripts: `--repeat`). It can't know more than
   that: for certainty use your own node.
+- From 1.2.5 the terminal wallet checks the node's network in every command that asks one, `balance` and `history` too, pays a
+  link that names a network only on that network, signs nothing through a node that is catching up, and refuses every
+  option, value or word a command doesn't use, instead of leaving it out. A damaged list of sent payments stops `send`, and
+  a payment whose answer got lost isn't paid a second time unasked. Which wallet files were checked with their password is kept in
+  the user's home folder, no longer beside the file, where whoever hands over the file could have put it.
+- From 1.2.5 a node on another block at this node's height whose payments fail here is let go after 20 in an
+  hour and waits 10 minutes, and is not banned. An onion visitor
+  is let go after 5. (A payment that carries its own keys and has a bad signature still bans at once.)
 - Veil mode (`--proxy socks5h://...`, from 1.1.0) reaches other nodes only through a SOCKS5 proxy such as Tor, so they don't
   see this computer's address. The proxy looks the names up, the node never dials another node directly, and it refuses
   `--public` with it. From 1.2.2, with no `--peer`, it uses the seeds' onion addresses and tries only onion addresses.

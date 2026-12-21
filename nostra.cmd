@@ -6,6 +6,7 @@ rem   nostra wallet new         make a wallet (nostra wallet help lists the othe
 rem   nostra tx <id>            look up one payment and check both of its signatures
 rem   nostra watch              the live screen of a node that's already running
 rem   nostra version
+rem   nostra help [command]     every command, or one of them
 rem   nostra update [--check]   says whether there is a newer release, and how to install it
 rem Your chain is kept in %USERPROFILE%\nostra\data and your wallet in %USERPROFILE%\nostra\wallet.json.
 rem If the node stops because of an error, it starts again by itself after 10 seconds.
@@ -23,19 +24,35 @@ if errorlevel 1 (
   echo Nostra needs Node.js 22 or later, and it isn't installed. Get the LTS version from https://nodejs.org
   exit /b 1
 )
-if not exist "%APP%\start.js" (
-  echo Nostra isn't installed in %NOSTRA_HOME%. Install it with: irm https://nostra.sh/install.ps1 ^| iex
-  exit /b 1
-)
+if exist "%APP%\start.js" goto installed
+echo Nostra isn't installed in "%NOSTRA_HOME%". Install it with: irm https://nostra.sh/install.ps1 ^| iex
+exit /b 1
+
+:installed
 if not exist "%NOSTRA_DATA%" mkdir "%NOSTRA_DATA%"
 
 set "COMMAND=%~1"
-if "%COMMAND%"=="" goto help
-rem Everything after the command word, in ARGS.
 set "ARGS="
+set "WHAT="
+if "%COMMAND%"=="" goto help
+rem Everything after the command word, in ARGS. For help: the command it is about, in WHAT, and what follows that, in ARGS.
+shift
+if /i "%COMMAND%"=="help" goto what
+if /i "%COMMAND%"=="--help" goto what
+if /i "%COMMAND%"=="-h" goto what
+goto collect
+
+:what
+set "WHAT=%~1"
+if "%WHAT%"=="" goto dispatch
+if not "%WHAT:~0,1%"=="-" goto named
+set "WHAT="
+goto collect
+
+:named
 shift
 :collect
-if "%~1"=="" goto dispatch
+if [%1]==[] goto dispatch
 set ARGS=%ARGS% %1
 shift
 goto collect
@@ -93,9 +110,51 @@ node "%APP%\watch.js"%ARGS%
 exit /b %errorlevel%
 
 :version
+if not defined ARGS goto showversion
+echo nostra version takes nothing after it. 1>&2
+exit /b 1
+
+:showversion
 for /f "delims=" %%v in ('node -p "require(process.argv[1]).version" "%APP%\package.json"') do echo nostra %%v
 exit /b 0
 
 :help
-node "%APP%\start.js" --help
+if "%WHAT%"=="" goto helpall
+if /i "%WHAT%"=="mine" goto helpall
+if /i "%WHAT%"=="node" goto helpall
+if /i "%WHAT%"=="wallet" goto helpwallet
+if /i "%WHAT%"=="tx" goto helptx
+if /i "%WHAT%"=="watch" goto helpwatch
+if /i "%WHAT%"=="update" goto helpupdate
+if /i "%WHAT%"=="version" goto helpversion
+if /i "%WHAT%"=="help" goto helphelp
+echo nostra doesn't know "%WHAT%". Run nostra help to see the commands. 1>&2
+exit /b 1
+
+:helpall
+node "%APP%\start.js" --help%ARGS%
+exit /b %errorlevel%
+
+:helpwallet
+node "%APP%\wallet.js" help%ARGS%
+exit /b %errorlevel%
+
+:helptx
+node "%APP%\wallet.js" help tx%ARGS%
+exit /b %errorlevel%
+
+:helpwatch
+node "%APP%\watch.js" --help%ARGS%
+exit /b %errorlevel%
+
+:helpupdate
+node "%APP%\update.js" --help%ARGS%
+exit /b %errorlevel%
+
+:helpversion
+echo nostra version: the installed version.
+exit /b 0
+
+:helphelp
+echo nostra help: every command. nostra help watch: one of them.
 exit /b 0

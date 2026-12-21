@@ -13,7 +13,7 @@ nostra mine                                      # mine N to it
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-Version 1.2.4. Node.js 22 or later, nothing else.
+Version 1.2.5. Node.js 22 or later, nothing else.
 
 **Real coins.** On the mainnet, N are real coins, and a payment can't be undone. Write down your 24 words and keep
 them offline: nobody can bring a wallet back without them, and nobody from Nostra will ever ask for them. The code
@@ -79,7 +79,7 @@ same address on the mainnet and the testnet.
 | Network | `nostra-mainnet-1` |
 | Genesis id | `cb1732f5204bf3b933d01f6a96f822279ccd11bceceb9ca20cd7baae2af72967`. Your node shows the same one: `curl -s http://127.0.0.1:4210/api/status`, field `genesis` |
 | Block time | 60 seconds, aimed for. Difficulty follows the last 60 blocks (LWMA), a wait counts for at most 20 block times, and it eases for a block 20 minutes or more late |
-| Mining | Proof of work: scrypt (N=4096, r=8, p=1) up to block 17,179, RandomX from block 17,180. Fast mode needs about 2.5 GB of memory |
+| Mining | Proof of work: scrypt (N=4096, r=8, p=1) up to block 17,179, RandomX from block 17,180. Fast mode takes about 2.7 GB of memory, 3 GB for a moment at each key change |
 | Reward | 89.18378994 N a block to the miner for the first 2,102,400 blocks (about 4 years), then halving; 29.72792999 N a block burned. Spendable after 20 blocks |
 | Supply | At most 1,000,000,000 N: 500 million from mining, 500 million reserve. Fewer than 875 million can ever exist |
 | Block size | 4 MB at most. Miners fill 1 MB unless `--fill` says more |
@@ -123,7 +123,10 @@ curl -fsSL https://nostra.sh/install.sh | sh
 A bare Linux system may have no curl. On Debian or Ubuntu, add it first: `sudo apt install curl ca-certificates`.
 
 From block 17,180 the mainnet mines with RandomX. A computer with 4 GB of memory or more mines in fast mode (a 2 GB
-dataset); one with less mines in light mode, which is several times slower. The live screen says which.
+table, about 2.7 GB for the whole miner); one with less mines in light mode (about 700 MB in all), at about a sixth of the speed. From
+1.2.5 it also takes light mode when Linux has less than about 2.8 GB left for it, also under a limit of its service or container, and
+`nostra mine --light` always does. The live screen says which. A node that doesn't mine needs about 400 MB from block 17,180 on, and
+about 660 MB once the RandomX key has changed.
 
 To update later (from 1.2.1): `nostra update`. It reads the newest version from nostra.sh, checks the archive against
 [SHA256SUMS-mainnet](SHA256SUMS-mainnet) and keeps your chain and your wallet; `nostra update --check` only says
@@ -250,7 +253,7 @@ From the repository folder:
 npm test
 ```
 
-444 tests, and all 444 pass, in about 13 minutes on a laptop. Every push also runs them on GitHub: see the
+502 tests, and all 502 pass, in about 30 minutes on a laptop. Every push also runs them on GitHub: see the
 [Actions page](https://github.com/NostraPQ/nostra-chain/actions). They cover the payment formats and both signatures,
 NIST's ACVP known answers for ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay
 across networks, double spends, reorganisations and the private-miner attack, difficulty on both networks' numbers,
@@ -267,7 +270,7 @@ to 4400 on `127.0.0.1`, so stop a local node first.
   paths changed. See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - `docs/protocol.md`: the consensus rules.
-- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.4, 1.2.3, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
+- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.5, 1.2.4, 1.2.3, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
 - `release/build.py`: builds this version's archives again from this repository.
 
 ## Licence
