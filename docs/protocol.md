@@ -1,8 +1,8 @@
-# Nostra protocol (version 1, release 1.1.0)
+# Nostra protocol (version 1, release 1.2.4)
 
 The consensus rules of the Nostra chain, as built in `chain/`. Every node must follow these exactly; a node that
 follows different rules is on a different chain. Where this text and the code disagree, the code (`chain/rules.js`,
-`payment.js`, `block.js`, `chain.js`, `difficulty.js`) is what runs, and this text must be fixed.
+`payment.js`, `block.js`, `chain.js`, `difficulty.js`, `bridge.js`, `randomx.js`) is what runs, and this text must be fixed.
 
 All numbers are unsigned and big-endian. `||` joins bytes. `sha256` is SHA-256. Text is UTF-8. "Units" are the
 smallest amount: 1 N = 100,000,000 units.
@@ -30,7 +30,7 @@ smallest amount: 1 N = 100,000,000 units.
 The program runs the mainnet unless told otherwise. `--network testnet` runs the testnet. Ports and seeds are not
 rules: they are where a node listens and whom a new node dials first. The release also names
 `rehearsal` (`nostra-rehearsal-1`, ports 4250/4260): the rehearsal network run before the mainnet's start, with the
-mainnet's rules and its own first block. It ends shortly after the mainnet's start.
+mainnet's rules and its own first block. It ended after the mainnet's start.
 
 ## 2. Addresses
 
@@ -128,7 +128,7 @@ A block that fails 4, 6, 8 or 9 is remembered as broken, and so is every block b
 
 ### RandomX (from release 1.1.0)
 
-From block 17,180 on the mainnet (`from` in the rules' `randomx`), a block's work hash is RandomX of its 117-byte header with
+From block 17,180 on the mainnet and block 16,100 on the testnet (`from` in the rules' `randomx`), a block's work hash is RandomX of its 117-byte header with
 a key, instead of scrypt: the reference RandomX, version 1.2.1 (BSD-3-Clause). The header doesn't change. Blocks below stay
 scrypt, and every node keeps checking them that way.
 
@@ -138,9 +138,9 @@ scrypt, and every node keeps checking them that way.
 - **Hash.** The 32-byte RandomX hash, read as a 256-bit big-endian number, must be at or below the target. Nodes check it in
   light mode (256 MiB a key); miners use fast mode (2,080 MiB) where the memory allows. Both give the same hash.
 - **Difficulty.** At `from` it starts again: the first RandomX block's target is that of `startWork` tries (1,200,000 on the
-  mainnet), and the steady target (section 7) counts only blocks from `from` on, the missing ones as on time at that start. It
+  mainnet, 12,000 on the testnet), and the steady target (section 7) counts only blocks from `from` on, the missing ones as on time at that start. It
   may fall below the start, to the network's easiest. The emergency easing works as before.
-- A node of an older release checks a RandomX block with scrypt, refuses it, and stays at block 17,180 minus one.
+- A node of an older release checks a RandomX block with scrypt, refuses it, and stays at the block before `from`.
 - The release carries the RandomX code as a small native addon for each system (`chain/native`, built from its source there).
 
 ## 5. State
@@ -224,8 +224,8 @@ limit is a node rule, so it isn't part of the genesis id.
 **Checkpoints.** A release may carry checkpoints for a network: a height and the id of the block the network has
 there, with `minWork`, the chain's total work at the newest one. A node refuses a header at a checkpoint height with
 another id, and never moves to a branch that forks below its newest checkpoint that it has, caught up or not. A chain
-with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1, and its newest block 5,820, in 1.2.0. 1.0.0
-was made before the first block and has none; each later release adds one (`chain/checkpoint.js` proposes it from two nodes and refuses a release whose newest checkpoint
+with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1, and its newest block 5,820, in 1.2.0 and every release since. 1.0.0
+was made before the first block and has none (`chain/checkpoint.js` proposes a new one from two nodes and refuses a release whose newest checkpoint
 is more than two weeks of blocks old). The testnet's are in `rules.js` (`TESTNET_CHECKPOINTS`, heights 500 to 3,350).
 Checkpoints are a node rule too: they aren't part of the genesis id, and a block is never valid because of one.
 
@@ -267,30 +267,29 @@ is no tail, so once the halved amount reaches 0 units, blocks pay fees only.
 
 **Reserve.** The mainnet sets aside 500,000,000 N at its first block for the bridge's way in from $NOSTRA (2 $NOSTRA for
 1 N). It is a number in the rules and part of the genesis id: it has no address and no keys, so no payment can move it.
-From release 1.1.0 the bridge rule below pays out of it, on the mainnet from block 7,369 (release 1.2.0). Nothing else does.
+From release 1.1.0 the bridge rule below issues from it, on the mainnet from block 7,369 (release 1.2.0). Nothing else does.
 
 **Supply.** At most 1 billion N: the 500 million of the schedule and the 500 million reserve. This limit isn't a
 separate rule: it follows from the two. With the burn, fewer than 875 million can ever exist. `GET /api/supply` shows
-what was mined, what was burned, the limit, and the reserve: what was paid out of it, what waits and what is left.
+what was mined, what was burned, the limit, and the reserve: what the bridge issued from it, what waits and what is left.
 
 All fees go to the miner. No part of a fee is burned: the burn applies to the scheduled reward only.
 
 ### The bridge rule (from release 1.1.0)
 
-The rule that pays the bridge's way in out of the reserve: a holder locks $NOSTRA in the bridge's vault on Robinhood
-Chain, and the mainnet pays 1 N for every 2 $NOSTRA to the address the lock names. A network has it only if its rules
+The rule by which the bridge issues NOSTRA on the mainnet: a holder locks $NOSTRA in the bridge's vault on Robinhood
+Chain, and the bridge issues 1 N for every 2 $NOSTRA to the address the lock names. A network has it only if its rules
 carry a `bridge` section: 8 signers, each with an ML-DSA-65 key and an SLH-DSA key, the source (Robinhood Chain's id,
 4663, and the vault's address), and `from`, the first height where it applies. On the mainnet `from` is block
 7,369 (from release 1.2.0; 1.1.0 had block 17,180 and vault v1's address). Below it, a block that holds a bridge item is
 invalid, and nodes don't take or pass on one. A node on an older release refuses the first block that holds one.
-The bridge code will be open source on GitHub.
 
 **A paused start (from release 1.2.0).** A `bridge` section may also set `startPaused` and `firstLock`. With
 `startPaused` the rule starts paused at `from`: no release batch is taken until a resume is in a block. `next` and
 `credited` start at `firstLock`, so locks paid another way before the rule are never paid again. The first control of a
 bridge that started paused can only be a resume, and its `voidFrom` may be `firstLock` or any higher lock: `next` and
 `credited` become `voidFrom`, so releases start at that vault lock. After it, pauses and resumes work as below. On the
-mainnet the bridge starts paused, `firstLock` is 2, and the vault is vault v2, `0x3f44b762c7aabcfbc766149102e111d9b61ca1fb`.
+mainnet the bridge started paused (a resume signed by 6 opened it in block 7,393, 19 Dec 2026), `firstLock` is 2, and the vault is vault v2, `0x3f44b762c7aabcfbc766149102e111d9b61ca1fb`.
 
 Two forms can stand in a block's list beside the payments. Numbers are big-endian, amounts in units:
 
@@ -343,7 +342,7 @@ lock from `voidFrom` on is voided: its N goes back to the reserve, and `next` be
 released again, in a batch signed in the new epoch. Every batch the resume keeps waits its 30 blocks again from the
 resume's block, so a resume never makes anything pay sooner. A resume with `voidFrom` equal to `next` voids nothing.
 
-So the reserve pays only locks that 6 of the 8 signers signed, each at most once (a paid lock can't be voided), at most
+So the bridge issues only for locks that 6 of the 8 signers signed, each at most once (a paid lock can't be voided), at most
 50 million N released in any 1,440 blocks, and never more than it has. The rule can't see Robinhood Chain: if
 6 sign a wrong batch, any 2 can pause it during its 30-block wait, and after every resume they have the whole wait again.
 `GET /api/bridge` shows the settings and where the rule stands, `GET /api/bridge/releases` every batch
@@ -375,7 +374,7 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   | 2 | get headers | up to 64 ids |
   | 3 | headers | up to 500 |
   | 4 | get block | id |
-  | 5 | block | at most the network's biggest block; empty means "I don't have it" |
+  | 5 | block | at most the network's biggest block; empty means "I don't have it", which from 1.2.4 ends the download without a ban |
   | 6 | payment | at most 15,158; from 1.1.0 at most 99,576, so a bridge item fits |
   | 7 | tip | chain work 32 |
   | 8 | about | version 3, flags 1 (1: open to others, 2: mines), reward address 32 |
@@ -417,7 +416,10 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   behind one shared address still get in; from 1.2.2, 32 from this computer itself, where Tor hands over every onion visitor). From 1.2.3 a
   public node takes at most 20 new connections a minute from one address (120 from this computer), and sends a new node at most
   256 KB of waiting payments at once, the rest after 20 s. Over protected links, two connections are the same node only if both
-  proved the same node key; a plain connection that only names another node never closes one that is already there. One connection to each other node is enough: when a node dials one it
+  proved the same node key; a plain connection that only names another node never closes one that is already there. From
+  1.2.4 a new onion visitor can push out one that isn't settled when their 32 places are full: picked at random among
+  the newest half of those past the usual rules (unfinished after 15 s, or nothing useful for a minute); at most half the
+  places are kept for settled visitors (a proven node key, 10 minutes here). Onion visitors can't name addresses to dial. One connection to each other node is enough: when a node dials one it
   found by itself and is already connected to it, it closes the extra one. Two nodes that were each told to dial the other
   (the seeds) keep both. When each node dialled the other, from 1.1.0 both work out the same answer from the
   `0x40` bits: the connection tried from a book closes if the other node was told to dial, and if both tried their books at
@@ -436,7 +438,8 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   reward address for one block, picked at random from its best chain at least `maxReorg` blocks under the tip (6 on the testnet, 30 on the mainnet), and compares
   the answer with its own copy. Each minute it adds a minute to every address whose node was connected at both ends
   of it, reports as much chain work as this node (3 blocks of slack) and passed its last check. One IPv4 address or
-  IPv6 /56 counts for one reward address at a time, the first that connected. An address gets a line after 10
+  IPv6 /56 counts for one reward address at a time, the first that connected; from 1.2.4 all onion visitors together
+  count as one. An address gets a line after 10
   counted minutes, at most 10,000 lines. The file `nodes.json` holds, for each address, first seen, last seen,
   seconds, longest run, version and when it reached 72 hours. No IP address or port is written or shown. With
   `--count-from <time>` no time before that moment counts and no address gets a line before it.
