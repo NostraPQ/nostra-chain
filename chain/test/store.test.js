@@ -115,3 +115,20 @@ test('a node killed while it is saving starts again correctly', async t => {
   assert.equal(chain.network, network);
   store.close();
 });
+
+test('a damaged end is cut off and the node carries on, also where a file opened to append can not be cut (Windows)', t => {
+  const path = folder(t);
+  const first = open(path);
+  mineMany(first.chain, 2);
+  const kept = first.chain.tip.id;
+  first.store.close();
+  appendFileSync(join(path, 'blocks.dat'), Buffer.from([0, 0, 0, 9, 1, 2, 3])); // a torn end, as after a power cut
+  const again = open(path);
+  assert.equal(again.chain.tip.id, kept);
+  const next = mine(again.chain).id; // a new block goes in right after the last good one
+  again.store.close();
+  const third = open(path);
+  assert.equal(third.chain.tip.id, next);
+  third.store.close();
+  assert.ok(readdirSync(path).some(name => name.startsWith('damaged-')), 'the damaged end is kept in its own file');
+});
