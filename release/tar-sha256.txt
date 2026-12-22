@@ -1,1 +1,1 @@
-a35fa1d7a7d4e43bc63cdf24122942be138f20acccf1195b2491bea4541f822f  nostra-1.2.5.tar, before compression
+62c116e1033ece73f0f257f35528dc52dd4f18dbb4859eda53200bf57fb0e75f  nostra-1.2.6.tar, before compression
