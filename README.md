@@ -13,7 +13,7 @@ nostra mine                                      # mine N to it
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-Version 1.2.5. Node.js 22 or later, nothing else.
+Version 1.2.6. Node.js 22 or later, nothing else.
 
 **Real coins.** On the mainnet, N are real coins, and a payment can't be undone. Write down your 24 words and keep
 them offline: nobody can bring a wallet back without them, and nobody from Nostra will ever ask for them. The code
@@ -253,7 +253,7 @@ From the repository folder:
 npm test
 ```
 
-502 tests, and all 502 pass, in about 30 minutes on a laptop. Every push also runs them on GitHub: see the
+503 tests, and all 503 pass, in about 30 minutes on a laptop. Every push also runs them on GitHub: see the
 [Actions page](https://github.com/NostraPQ/nostra-chain/actions). They cover the payment formats and both signatures,
 NIST's ACVP known answers for ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay
 across networks, double spends, reorganisations and the private-miner attack, difficulty on both networks' numbers,
@@ -270,7 +270,7 @@ to 4400 on `127.0.0.1`, so stop a local node first.
   paths changed. See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - `docs/protocol.md`: the consensus rules.
-- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.5, 1.2.4, 1.2.3, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
+- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.6, 1.2.5, 1.2.4, 1.2.3, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
 - `release/build.py`: builds this version's archives again from this repository.
 
 ## Licence

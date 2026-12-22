@@ -44,7 +44,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.2.3, 1.2.4 and 1.2.5.
+This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.2.3, 1.2.4, 1.2.5 and 1.2.6.
 The testnet has needed the same code (1.1.0-rc1 or later) since its block 16,100.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
