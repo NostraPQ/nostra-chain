@@ -2,7 +2,7 @@
 
 A proof-of-work blockchain where every payment needs two post-quantum signatures, ML-DSA-65 and SLH-DSA-SHA2-128s. They're built on different maths, and a payment with only one is refused.
 
-Version 1.2.5 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
+Version 1.2.6 runs the mainnet, `nostra-mainnet-1`, where N are real coins. `--network testnet` runs the testnet, where testnet N are for trying it out. Nobody outside the team has checked the code yet.
 
 ## Mine
 
@@ -413,7 +413,7 @@ From the block that holds a key change, anything signed by the old keys is refus
 | `stats.js` | Numbers for the explorer: charts, search, account and miner lists |
 | `phrase.js`, `words.js`, `vault.js`, `backup.js`, `qr.js` | The 24 backup words, the locked wallet file, the encrypted key backup that wallet files from before 0.3.1 use, and the QR code, the same as the wallet app's |
 
-Run the tests with `npm test` in the top folder: 502 tests, about 30 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
+Run the tests with `npm test` in the top folder: 503 tests, about 30 minutes. They use ports 4300 to 4400 on `127.0.0.1`, so stop a local node first. Measure a full block with `node measure.js`.
 
 ## Versions
 

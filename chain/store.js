@@ -15,7 +15,11 @@ export function openStore(folder) {
   mkdirSync(folder, { recursive: true });
   const lock = join(folder, 'lock');
   takeLock(lock);
-  const file = openSync(join(folder, 'blocks.dat'), 'a+');
+  // Opened for reading and writing (not for appending): Windows refuses to cut a file that was opened to append.
+  // Every write says where it goes, so the file is still only ever added to at its end.
+  const name = join(folder, 'blocks.dat');
+  closeSync(openSync(name, 'a'));
+  const file = openSync(name, 'r+');
   let end = fstatSync(file).size;
 
   const readAt = (at, length) => {
@@ -58,7 +62,7 @@ export function openStore(folder) {
       head.writeUInt32BE(bytes.length);
       sum(bytes).copy(head, 4);
       const whole = Buffer.concat([head, bytes]);
-      for (let done = 0; done < whole.length;) done += writeSync(file, whole, done);
+      for (let done = 0; done < whole.length;) done += writeSync(file, whole, done, whole.length - done, end + done);
       fdatasyncSync(file);
       const place = end;
       end += whole.length;
