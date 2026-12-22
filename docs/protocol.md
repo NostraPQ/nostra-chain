@@ -1,4 +1,4 @@
-# Nostra protocol (version 1, release 1.2.5)
+# Nostra protocol (version 1, release 1.2.6)
 
 The consensus rules of the Nostra chain, as built in `chain/`. Every node must follow these exactly; a node that
 follows different rules is on a different chain. Where this text and the code disagree, the code (`chain/rules.js`,
