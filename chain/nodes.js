@@ -11,7 +11,7 @@
 //
 // With `from` (--count-from, the start of a season) no time before that moment counts and nobody is listed before
 // it. Who is there is followed all the same, so a node that was up before the start counts from the start itself.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 // `needed`: seconds up for the reward. `tick`: how often it counts, in milliseconds. `entryAfter`: seconds an
 // address must count before it gets a line in the file. `checkEvery`: milliseconds between spot checks, about.
@@ -48,12 +48,24 @@ export class NodeLog {
         this.nodes.set(address, { firstSeen, lastSeen, seconds, longest, version: String(version), qualifiedAt: Number.isSafeInteger(qualifiedAt) ? qualifiedAt : null });
       }
       this.updated = Number.isSafeInteger(saved.updated) ? saved.updated : this.updated;
+      this.leaveOut();
     } catch (error) {
       const aside = `${this.file}.unreadable-${Math.floor(this.now() / 1000)}`;
       renameSync(this.file, aside);
       this.nodes.clear();
       this.log(`The node count file couldn't be read (${error.message}). It was moved to ${aside}, and the count starts empty.`);
     }
+  }
+
+  // Lines from before `from` are another season's: their hours and their places don't count in this one (1.2.7: they carried on). A line
+  // of this season was first seen at `from` or later, so a restart in the middle of it changes nothing. The old file is kept beside it.
+  leaveOut() {
+    const start = Math.floor(this.from / 1000), old = [...this.nodes].filter(([, line]) => line.firstSeen < start);
+    if (!old.length) return;
+    const aside = `${this.file}.before-${start}`;
+    if (!existsSync(aside)) copyFileSync(this.file, aside);
+    for (const [address] of old) this.nodes.delete(address);
+    this.log(`${old.length} address${old.length === 1 ? '' : 'es'} in the node count ${old.length === 1 ? 'was' : 'were'} counted before the start given with --count-from, so ${old.length === 1 ? 'it starts' : 'they start'} again. The count from before is kept in ${aside}.`);
   }
 
   start() {
@@ -119,7 +131,8 @@ export class NodeLog {
     const text = JSON.stringify({ version: FILE_VERSION, updated: this.updated, needed: this.needed, nodes: Object.fromEntries(this.nodes) });
     if (text === this.saved) return;
     try {
-      writeFileSync(`${this.file}.new`, text);
+      rmSync(`${this.file}.new`, { force: true }); // a name planted there (a link to a file elsewhere) is removed first and never written through (1.2.8)
+      writeFileSync(`${this.file}.new`, text, { flag: 'wx' });
       renameSync(`${this.file}.new`, this.file);
       this.saved = text;
       this.failed = false;

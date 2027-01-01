@@ -10,6 +10,7 @@ const REFRESH = 10_000; // new payments and a new time, in milliseconds
 const QUIET = 15_000; // at start, no "mining paused" message while the first peers connect
 const LOADING_QUIET = 3_000; // ... and no "loading the chain" for a node that is up to date and catches up at once
 const MINUTES = 30; // how much hashrate history to keep, one number a minute
+const KEEP_JOBS = 20; // as work.js keeps for programs that mine through the API
 const KEEP_MINED = 100_000; // how many ids of blocks this node mined to remember
 const dayOf = time => new Date(time).toISOString().slice(0, 10); // the UTC date
 
@@ -60,6 +61,7 @@ export class Miner {
     this.samples = [[Date.now(), 0n]];
     this.started = Date.now();
     this.history = []; // tries a second, one number for each minute, oldest first
+    this.bodies = { tip: null, jobs: new Map() }; // job -> its payments, for the newest block only
     this.mined = new Set(); // ids of blocks this node mined itself (not other nodes paying the same address)
     let last = 0n;
     this.minuteTimer = setInterval(() => {
@@ -82,6 +84,8 @@ export class Miner {
   // Tries a second over about the last minute. Not part of any rule: only for people watching.
   hashrate() {
     const now = Date.now();
+    // At most one sample a second is kept, however often the status is read (1.2.7: each read left one for a minute).
+    if (this.samples.length > 2 && now - this.samples.at(-2)[0] < 1000) this.samples.pop();
     this.samples.push([now, Atomics.load(this.tries, 0)]);
     while (this.samples.length > 2 && now - this.samples[1][0] > 60_000) this.samples.shift();
     const [[then, before], [, after]] = [this.samples[0], this.samples.at(-1)];
@@ -125,8 +129,12 @@ export class Miner {
       time,
       nonce: 0,
     });
-    this.body = body;
     const job = Atomics.add(this.job, 0, 1) + 1;
+    // The payments of the last jobs on this tip: a block found for one of them, while a refresh came in between, is as good as
+    // one for the newest (1.2.7: it was thrown away).
+    if (this.bodies.tip !== chain.tip.id) this.bodies = { tip: chain.tip.id, jobs: new Map() };
+    this.bodies.jobs.set(job, body);
+    if (this.bodies.jobs.size > KEEP_JOBS) this.bodies.jobs.delete(this.bodies.jobs.keys().next().value);
     const switched = chain.network.randomx;
     const key = switched && chain.tip.height + 1 >= switched.from ? chain.keyFor(chain.tip.height + 1, chain.tip) : null;
     // The work this job needs, said at once; the threads add 'fast' or 'light' when they start (a fast dataset takes seconds to build).
@@ -156,9 +164,10 @@ export class Miner {
 
   found({ job, header, worth }) {
     if (worth !== undefined) this.tried(worth, { block: true });
-    if (this.closed || job !== Atomics.load(this.job, 0)) return; // too late, we moved on
+    const body = this.bodies.tip === this.chain.tip.id ? this.bodies.jobs.get(job) : undefined;
+    if (this.closed || this.waiting || body === undefined) return; // too late: the chain has a newer block, or mining is paused
     try {
-      const { height, id } = this.chain.add(concat(header, this.body)); // the node calls update() when this changes the chain
+      const { height, id } = this.chain.add(concat(header, body)); // the node calls update() when this changes the chain
       this.mined.add(id);
       if (this.mined.size > KEEP_MINED) this.mined.delete(this.mined.values().next().value);
       // While catching up, another node is known to be far ahead, so a block found on the old tip is soon replaced:

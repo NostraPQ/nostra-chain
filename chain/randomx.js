@@ -4,6 +4,7 @@
 //
 // The key (RandomX's seed) for block h is the id of the block at keyHeight(h): it changes every 2,048 blocks, and is fixed
 // 64 blocks before it is used, so no miner chooses it.
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { toNumber } from './bytes.js';
 
@@ -38,6 +39,19 @@ export function randomxProblem({ hash = false } = {}) {
     return got === TEST_VECTOR.hash ? null : `RandomX on this system gives a wrong result for its own test vector (${got.slice(0, 16)}…).`;
   } catch (error) {
     return error.message;
+  }
+}
+
+// The same check with the hash, in a short process of its own (1.2.7): for a node that doesn't mine, so the test's 256 MiB
+// cache is gone again before the node starts, and a system where the hash crashes is found too.
+export function randomxProblemApart(module = import.meta.url) {
+  const code = `import(${JSON.stringify(module)}).then(m => process.stdout.write(JSON.stringify([m.randomxProblem({ hash: true })])))`;
+  let run;
+  try {
+    run = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    return JSON.parse(run.stdout)[0];
+  } catch (error) {
+    return `RandomX could not run its test on this system (${run ? run.error?.code ?? run.signal ?? `exit ${run.status}` : error.code ?? error.message}). Too little free memory is one cause: it needs about 300 MB.`;
   }
 }
 

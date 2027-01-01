@@ -11,6 +11,10 @@ umask 077
 mkdir -p "$copies"
 new="$copies/nostra-$(date -u +%Y-%m-%d-%H%M%S)"
 mkdir "$new.part"
+# A copy that fails (a full disk, say) takes its unfinished folder with it, and one left by a run that was killed goes after a day.
+trap 'rm -rf "$new.part"' EXIT
+trap 'exit 1' HUP INT TERM
+find "$copies" -maxdepth 1 -type d -name 'nostra-*.part' -mtime +0 -exec rm -rf {} +
 cp "$1/blocks.dat" "$new.part/blocks.dat"
 for extra in nodes.json refused.json; do
   if [ -f "$1/$extra" ]; then cp "$1/$extra" "$new.part/$extra"; fi
@@ -20,8 +24,9 @@ sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1;
 before=$(sum < "$new.part/blocks.dat")
 gzip "$new.part/blocks.dat"
 after=$(gzip -dc "$new.part/blocks.dat.gz" | sum)
-[ "$before" = "$after" ] || { echo "The packed copy doesn't unpack to the same bytes. Nothing was kept."; rm -r "$new.part"; exit 1; }
+[ "$before" = "$after" ] || { echo "The packed copy doesn't unpack to the same bytes. Nothing was kept."; exit 1; }
 echo "$before  blocks.dat" > "$new.part/SHA256SUMS"
 mv "$new.part" "$new" # only finished copies get their real name
+trap - EXIT
 ls -d "$copies"/nostra-*[0-9] | sort -r | tail -n +8 | while IFS= read -r old; do rm -r "$old"; done
 echo "Saved $new ($(du -sh "$new" | cut -f1))."

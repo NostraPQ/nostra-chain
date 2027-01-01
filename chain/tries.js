@@ -11,7 +11,7 @@
 //
 // What is kept for an address: the number of tries, and when the first and the last one came. Nothing about who sent
 // them is kept: no IP address, no port.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 const MAX_ADDRESSES = 1000; // lines in the file, so nobody can fill the disk. When full, the address with the fewest tries goes
 const MAX_SEEN = 10_000; // fingerprints of counted payments
@@ -91,7 +91,8 @@ export class Tries {
     const text = JSON.stringify({ version: FILE_VERSION, total: this.total, addresses: Object.fromEntries(this.addresses) });
     if (text === this.saved || (!this.total && !existsSync(this.file))) return;
     try {
-      writeFileSync(`${this.file}.new`, text);
+      rmSync(`${this.file}.new`, { force: true }); // a name planted there (a link to a file elsewhere) is removed first and never written through (1.2.8)
+      writeFileSync(`${this.file}.new`, text, { flag: 'wx' });
       renameSync(`${this.file}.new`, this.file);
       this.saved = text;
       this.failed = false;

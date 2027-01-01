@@ -3,7 +3,7 @@
 //   the first terminal wallet file (before 0.3.1): `backup` holds the first keys, and after each key change the new
 //   keys are added to `later`, so generation 1 is later[0]. It still works, but has no 24 words.
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as nodePath from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -80,18 +80,21 @@ export async function askLine(reader, question, nobody = 'There is nobody to ask
 }
 export const askPassword = question => askHidden(question);
 
+const bytesRead = new WeakMap(); // a wallet read here -> the bytes of its file, so what was checked is what is marked and copied (1.2.7)
+export const bytesOf = wallet => bytesRead.get(wallet);
 export function readWallet(file) {
-  let text;
+  let bytes, wallet = null;
   try {
-    text = readFileSync(file, 'utf8');
-  } catch {
+    bytes = readFileSync(file);
+  } catch (error) {
+    if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw new Error(`The wallet file ${file} can't be opened (${error.code}).`);
     throw new Error(`There is no wallet in ${file}. Make one with: ${RUN} new`);
   }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error(`${file} isn't a Nostra wallet file.`);
-  }
+  try { wallet = JSON.parse(bytes.toString('utf8')); } catch { /* said below */ }
+  // Its address is shown, and asked about, before the password: only a real one (1.2.7).
+  if (!/^0x[0-9a-f]{64}$/.test(typeof wallet?.address === 'string' ? wallet.address : '')) throw new Error(`${file} isn't a Nostra wallet file.`);
+  bytesRead.set(wallet, bytes);
+  return wallet;
 }
 
 export const backupFor = (wallet, generation = 0) => (generation === 0 ? wallet.backup : wallet.later?.[generation - 1]);
@@ -130,26 +133,28 @@ export function checkedList(home = homedir(), path = nodePath) {
   if (!path.isAbsolute(home)) throw new Error('This user has no home folder.'); // else it would be the folder this is started in
   return path.join(home, '.nostra', 'checked-wallets');
 }
-const sumOf = file => createHash('sha256').update(readFileSync(file)).digest('hex');
-export function isChecked(file) {
-  try { return readFileSync(checkedList(), 'utf8').split('\n').includes(sumOf(file)); } catch { return false; }
+// Both take the bytes that were read once, never the file's name: the file could be another one by the time the password work is done,
+// and that one would be marked without a check (1.2.7).
+const sumOf = bytes => createHash('sha256').update(bytes).digest('hex');
+export function isChecked(bytes) {
+  try { return readFileSync(checkedList(), 'utf8').split('\n').includes(sumOf(bytes)); } catch { return false; }
 }
-export function markChecked(file) {
-  if (isChecked(file)) return;
+export function markChecked(bytes) {
+  if (isChecked(bytes)) return;
   try {
     const list = checkedList();
     mkdirSync(nodePath.dirname(list), { recursive: true, mode: 0o700 });
-    appendFileSync(list, `${sumOf(file)}\n`, { mode: 0o600 });
+    appendFileSync(list, `${sumOf(bytes)}\n`, { mode: 0o600 });
   } catch { /* checked again next time */ }
 }
 
 // The keys for a key generation (0 until the first key change). With the 24-word kind, every generation comes from
-// the same words. The file's address is checked against the keys inside first (checkOwn).
-export async function openWallet(file, generation = 0, password) {
-  const wallet = readWallet(file);
+// the same words. The file's address is checked against the keys inside first (checkOwn). `wallet`: the file as it was read before, when
+// something from it was shown already.
+export async function openWallet(file, generation = 0, password, wallet = readWallet(file)) {
   if (isVault(wallet)) {
     const secret = checkOwn(wallet, await openVault(wallet, password ?? await askPassword('Password: ')));
-    markChecked(file);
+    markChecked(bytesOf(wallet));
     if (secret.kind === 'phrase') {
       try { return keysFor(secret.entropy, generation); } finally { secret.entropy.fill(0); }
     }
@@ -161,14 +166,14 @@ export async function openWallet(file, generation = 0, password) {
   const word = password ?? await askPassword('Password: ');
   // The address is the first keys' own, also after a key change.
   const { keys: first } = checkOwn(wallet, { kind: 'keys', keys: await importBackup(JSON.stringify(backupFor(wallet, 0)), word) });
-  markChecked(file);
+  markChecked(bytesOf(wallet));
   return generation === 0 ? first : importBackup(JSON.stringify(backup), word);
 }
 
 // The public keys of this wallet's key generations 1 to `upTo` (1.2.3): from its 24 words, or from the backups its key changes
 // saved. A node on another computer can't show keys of its own as this account's: only these prove a counter after a key change.
-export async function ownPublicKeys(file, upTo, password) {
-  const wallet = readWallet(file), out = [];
+export async function ownPublicKeys(file, upTo, password, wallet = readWallet(file)) {
+  const out = [];
   const keep = keys => { out.push({ lattice: Uint8Array.from(keys.lattice.publicKey), hash: Uint8Array.from(keys.hash.publicKey) }); wipeKeys(keys); };
   if (isVault(wallet)) {
     const secret = checkOwn(wallet, await openVault(wallet, password));
@@ -180,8 +185,17 @@ export async function ownPublicKeys(file, upTo, password) {
   return out;
 }
 
-// Writes the whole file again, so a crash leaves either the old file or the new one.
+// Writes the whole file again, so a crash leaves either the old file or the new one. Answers what was written.
+// The new one is on the disk before it takes the old one's place, and the folder after it: without that, a power cut could leave an
+// empty file, or the old one without the keys of a key change that was sent (1.2.7). Windows can't do that for a folder.
 export function saveWallet(file, wallet) {
-  writeFileSync(`${file}.new`, JSON.stringify(wallet, null, 2), { mode: 0o600 });
+  const text = JSON.stringify(wallet, null, 2);
+  rmSync(`${file}.new`, { force: true }); // a name planted there (a link to a file elsewhere) is removed first and never written through (1.2.8)
+  onDisk(openSync(`${file}.new`, 'wx', 0o600), text);
   renameSync(`${file}.new`, file);
+  try { onDisk(openSync(nodePath.dirname(nodePath.resolve(file)), 'r')); } catch { /* the file itself is saved */ }
+  return text;
+}
+function onDisk(open, text) {
+  try { if (text !== undefined) writeFileSync(open, text); fsyncSync(open); } finally { closeSync(open); }
 }

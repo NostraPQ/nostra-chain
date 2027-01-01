@@ -14,8 +14,8 @@ export const PER_VISITOR = 3; // a day, for one IP address
 const DAY = 24 * 60 * 60 * 1000;
 
 export class Faucet {
-  constructor({ chain, queue, submit, keys, now }) {
-    Object.assign(this, { chain, queue, submit, keys, now: now ?? Date.now });
+  constructor({ chain, queue, submit, keys, now, behind = () => false }) {
+    Object.assign(this, { chain, queue, submit, keys, now: now ?? Date.now, behind });
     this.started = { clock: this.now(), chain: chain.now() }; // when this faucet began, on its own clock and in block time
     this.address = keysAddress(keys);
     this.limits = new Limits(now);
@@ -37,6 +37,8 @@ export class Faucet {
   // The daily limits count only a payment the node took. A try that fails for any reason (the faucet is empty or
   // busy, signing broke, the node refused the payment) gives both turns back: the address's and the visitor's.
   async giveOnce(address, visitor) {
+    // A payment is good for about a day of blocks from this node's own tip, so one signed far behind the network could never go in (1.2.7).
+    if (this.behind()) throw new Refused('The faucet\'s node is still catching up with the network. Try again in a few minutes.', { later: true });
     if (this.waiting + (this.queue.lines.get(this.address)?.length ?? 0) >= MAX_PER_SENDER) {
       throw new TooMany('Many people are asking right now. Try again after the next block.');
     }
@@ -56,7 +58,8 @@ export class Faucet {
     try {
       return { id: (await sent).id, amount: GIFT };
     } catch (error) {
-      undo(); // a failed try doesn't count
+      // A failed try doesn't count. One the queue holds does: that gift is signed and goes in by itself, so a second one would be paid too (1.2.7).
+      if (!error.held) undo();
       throw error;
     } finally {
       this.waiting--;

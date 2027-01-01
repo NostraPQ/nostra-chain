@@ -114,9 +114,9 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
     return now - first.at >= 10_000 ? Math.round(((height - first.height) * 60_000) / (now - first.at)) : 0;
   };
   const blockView = entry => {
-    const { height, id, time, miner, count, size, difficulty, fees, reward } = entry;
+    const { height, id, time, miner, payments, size, difficulty, fees, reward } = entry;
     return {
-      height, id, time, miner, payments: count, size, difficulty: String(difficulty), reward: String(reward + fees), took: stats.took(entry),
+      height, id, time, miner, payments: payments.length, size, difficulty: String(difficulty), reward: String(reward + fees), took: stats.took(entry),
       ...(node.miner?.mined.has(id) && { thisNode: true }), // mined by this node, not only paid to the same address
       ...(minerTagged(entry.header) && { tag: true }), // from 1.2.0: mined by a 1.2.0 miner (MINER_TAG in its nonce, block.js)
     };
@@ -128,6 +128,12 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
     return Math.min(Number(value), max);
   };
 
+  // On a node that counts nodes (peers.js spotCheck), the blocks of a check under way are held back from other nodes. From
+  // 1.2.7h they are held back here too: the header and the signed payments of such a block were enough to rebuild it
+  // byte for byte and pass the check with no chain (outside report, 27 Dec). Only for the few seconds a check lasts.
+  const held = id => {
+    if (peers.beingChecked?.(id, Date.now())) throw new Problem(503, 'This block is busy for a few seconds. Try again in a moment.');
+  };
   const routes = {
     'GET status': () => ({
       network: chain.network.name,
@@ -150,7 +156,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       synced: chain.synced() && !peers.behind(), // false while this node still has blocks to fetch, however long that takes, or after a while with no other node
       catchingUp: peers.holding || !chain.synced(), // from 1.2.5: still loading the chain, its newest block is old, or a header it checked itself proves more blocks. Unlike `synced`, another node's word alone can't bring this about, only make it last up to 10 minutes after a start (CATCH_UP in peers.js)
       miningPaused: Boolean(paused()), // true on a public network while this node has no other node to talk to, or is still loading the chain
-      loading: paused() === 'loading', // true while mining waits for the chain to be complete (node.js `paused`)
+      loading: Boolean(chain.network.pauseAlone && chain.alone), // true while the chain isn't complete (node.js `paused`), also with no other node to load it from (1.2.7)
       waiting: queue.size,
       refusedTries: node.tries?.total ?? 0, // payments this node refused for their signatures, all addresses together (tries.js)
       relayed: { ...peers.relayed }, // blocks downloaded from peers and sent to peers since the start, for the node screen
@@ -239,6 +245,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       }
       const entry = /^\d{1,10}$/.test(key) ? chain.best[Number(key)] : chain.entries.get(key);
       if (!entry?.height || !chain.isBest(entry)) throw new Problem(404, 'There is no block like this.');
+      held(entry.id);
       return { ...blockView(entry), ...stats.header(entry), work: String(entry.work), payments: entry.payments.map(paymentView) }; // `work`: all the chain's work up to this block (checkpoint.js)
     },
     'GET stats': () => ({ height: chain.tip.height, time: chain.tip.time, waiting: queue.size, ...stats.summary() }),
@@ -256,6 +263,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       slowDown('signed', request, 60);
       const payment = chain.payment(id) ?? queue.payments.get(id); // bridge items wait apart: /api/bridge
       if (!payment) throw new Problem(404, 'There is no payment like this.');
+      if (payment.height !== undefined && payment.height !== null && chain.best[payment.height]) held(chain.best[payment.height].id);
       const hex = stats.signed(payment);
       if (hex.startsWith('01') || hex.startsWith('04')) return { payment: hex }; // these carry their own keys
       // The short forms leave the keys out, so this gives the keys that signed it.
@@ -385,6 +393,7 @@ export async function startApi(node, port, site, { trustProxy = false } = {}) {
       // this API to the browser, and could read it. Such a request still names that website in its Host, so only this
       // computer's names (and the --site's) are answered. Behind a web server (--trust-proxy) the API is public anyway.
       if (!trustProxy && !hostAllowed(request.headers.host, site)) throw new Problem(421, "This node's API answers only to localhost, 127.0.0.1 or [::1]. Behind a web server, start the node with --trust-proxy.");
+      if (!URL.canParse(request.url, `http://${HOST}`)) throw new Problem(400, "This isn't an address."); // `GET //`: it answered 500 (1.2.7)
       const { pathname, searchParams } = new URL(request.url, `http://${HOST}`);
       const [, api, name, key, ...rest] = pathname.split('/');
       const asked = `${request.method === 'HEAD' ? 'GET' : request.method} ${name}`; // HEAD: as GET, and Node.js sends no body (1.2.5)

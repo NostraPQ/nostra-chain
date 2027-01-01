@@ -13,6 +13,7 @@ import { openStore } from './store.js';
 import { Tries } from './tries.js';
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)));
+const OWN_BLOCKS = 20; // this many blocks in a row, all by this node's miner, before `warnOwnChain` says anything
 
 // `reward`: an address this node announces for node rewards. `countNodes`: keep the node count (nodes.js), with its
 // settings, as the testnet's seed node does.
@@ -59,7 +60,7 @@ export async function startNode({ network, folder, port, api, site, trustProxy, 
   // good, while `alone` ends by itself after `catchUp`. The reason, for the words: 'peers', 'loading' or false.
   const paused = () => (!network.pauseAlone ? false : talk.count === 0 ? 'peers' : chain.alone ? 'loading' : false);
   const node = { chain, queue, peers: talk, submit, paused, tries, started: Date.now() };
-  if (faucet) node.faucet = new Faucet({ chain, queue, submit, keys: faucet });
+  if (faucet) node.faucet = new Faucet({ chain, queue, submit, keys: faucet, behind: () => Boolean(paused()) || talk.behind() });
   let held = true; // a node starts out catching up
   chain.onChange = ({ returned }) => {
     const shared = queue.refresh(returned);
@@ -67,7 +68,7 @@ export async function startNode({ network, folder, port, api, site, trustProxy, 
     // signatures by the work its sender claims).
     talk.announce();
     const hold = talk.holding;
-    if (!hold && held) for (const payment of queue.pick()) talk.sharePayment(payment); // caught up: what waited goes out, once
+    if (!hold && held) talk.offerAll(); // caught up: what waited goes out, once
     else if (!hold) {
       for (const payment of shared) talk.sharePayment(payment);
       // A node passes a payment on once. One that a node missed (it was busy, or turned it away before this block came)
@@ -76,6 +77,17 @@ export async function startNode({ network, folder, port, api, site, trustProxy, 
     }
     held = hold;
     node.miner?.update();
+    if (mine) warnOwnChain();
+  };
+  // Says so once in OWN_BLOCKS blocks (1.2.7).
+  let warnedAt = -Infinity;
+  const warnOwnChain = () => {
+    const { height } = chain.tip;
+    if (paused() || !talk.dials.size || height < OWN_BLOCKS || Math.abs(height - warnedAt) < OWN_BLOCKS) return;
+    if ([...talk.connections].some(peer => peer.ready && peer.dialled !== undefined)) return;
+    if (!chain.best.slice(-OWN_BLOCKS).every(block => block.miner === mine)) return;
+    warnedAt = height;
+    log(`The last ${OWN_BLOCKS} blocks are all yours, and none of the nodes this one dials answers. It may be cut off from the network, and then these blocks won't count. Check your internet connection, and compare block ${height} with a block explorer.`);
   };
   node.close = async () => {
     await node.closeApi?.();

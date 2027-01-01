@@ -13,10 +13,11 @@ export const VAULT_VERSION = 2;
 export const MIN_PASSWORD = 16; // the app takes 12; new wallets made here ask for 16
 // 128 MB of memory and about half a second, so each password guess is slow.
 export const KDF = { N: 2 ** 17, r: 8, p: 1 };
+const MAX_MEMORY = 2 ** 29; // bytes the lock may take to open
 
 const scryptAsync = promisify(scrypt);
 async function aesKey(password, salt, { N, r, p }) {
-  const raw = await scryptAsync(text(password.normalize('NFKC')), salt, 32, { N, r, p, maxmem: 2 ** 29 });
+  const raw = await scryptAsync(text(password.normalize('NFKC')), salt, 32, { N, r, p, maxmem: MAX_MEMORY });
   try { return await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']); } finally { raw.fill(0); }
 }
 
@@ -60,6 +61,8 @@ export function checkVault(vault) {
 export async function openVault(vault, password) {
   checkVault(vault);
   const { N, r, p, salt } = vault.kdf;
+  // Said in words before the password is worked on, not as scrypt's own error (1.2.7).
+  if (128 * r * (N + p + 2) > MAX_MEMORY) throw new Error('This wallet file’s lock needs more memory than this version uses. Open it with the program that made it. Nothing is wrong with your password.');
   const key = await aesKey(password, fromHex(salt, 16), { N, r, p });
   let plain;
   try {

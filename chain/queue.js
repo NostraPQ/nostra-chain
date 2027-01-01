@@ -32,11 +32,23 @@ const isBridge = item => item.kind === 'bridgeRelease' || item.kind === 'bridgeC
 
 // True if `a` pays less for each byte than `b`. Miners are paid by fee, but space is what a block runs out of.
 const cheaper = (a, b) => a.fee * BigInt(b.bytes.length) < b.fee * BigInt(a.bytes.length);
+// True if `payment` pays for each byte at least the network's lowest fee a byte more than `worst` (1.2.8).
+const outbids = (payment, worst, network) =>
+  payment.fee * BigInt(worst.bytes.length) >= (worst.fee + minFee(worst.bytes.length, network)) * BigInt(payment.bytes.length);
 
 // Signed with the keys its account had until a key change of the last STALE_BLOCKS blocks: refused, never a strike (1.2.4).
 const staleKeys = () => Object.assign(new Refused('This payment was signed with keys its account changed a few blocks ago.'), { stale: true });
 
 // `badSignature` lets the node count these against whoever sent them (peers.js).
+// Refused only because there is no room for it at the moment: the queue may hold it and try again (1.2.7).
+function later(reason) {
+  return Object.assign(new Refused(reason), { later: true });
+}
+
+// Refused only for something an earlier payment brings: the coins, or the keys of the account's first payment. After a lost block that
+// payment may be waiting again, so the queue holds this one (`refresh`, 1.2.7).
+const needsEarlier = refused => Object.assign(refused, { needsEarlier: true });
+
 function badSignature(cheat) {
   const error = new Refused("This payment doesn't have two valid signatures.", { cheat });
   error.badSignature = true;
@@ -101,8 +113,8 @@ export class Queue {
     const lowest = minFee(bytes.length, this.chain.network); // the network's own lowest fee (rules.js)
     if (fee < lowest) throw new Refused(`The fee is too low. For ${bytes.length} bytes it must be at least ${lowest} units.`);
     const line = this.lines.get(from) ?? [];
-    if (line.some(waiting => waiting.kind === 'keyChange')) throw new Refused('This account has a key change waiting. Send this after the next block.');
-    if (payment.kind === 'keyChange' && line.length) throw new Refused('Payments from this account are still waiting. Change keys after the next block.');
+    if (line.some(waiting => waiting.kind === 'keyChange')) throw later('This account has a key change waiting. Send this after the next block.');
+    if (payment.kind === 'keyChange' && line.length) throw later('Payments from this account are still waiting. Change keys after the next block.');
     const next = this.nextNonce(from);
     if (nonce !== next) {
       const refused = new Refused(`This payment's counter should be ${next}, not ${nonce}.`);
@@ -110,14 +122,16 @@ export class Queue {
       throw refused;
     }
     const planned = line.reduce((sum, waiting) => sum + waiting.amount + waiting.fee, 0n);
-    if (planned + amount + fee > this.chain.account(from).spendable) throw new Refused("This account doesn't have enough coins it can spend.");
+    if (planned + amount + fee > this.chain.account(from).spendable) throw needsEarlier(new Refused("This account doesn't have enough coins it can spend."));
     if (line.length >= MAX_PER_SENDER) {
-      const refused = new Refused('This account has too many payments waiting. Try again after the next block.');
+      const refused = later('This account has too many payments waiting. Try again after the next block.');
       if (!checked) this.hold(payment, print, refused, beforeCheck);
       throw refused;
     }
     const worst = this.size >= this.maxSize ? this.cheapest(from) : null;
-    if (this.size >= this.maxSize && !(worst && cheaper(worst, payment))) throw new Refused('The queue is full. Try a higher fee.');
+    // To push one out, a payment pays at least the network's lowest fee more than it, for its size (1.2.8): with +1
+    // unit, two accounts could push each other out without end, each time costing this node a signature check and its sender nothing.
+    if (this.size >= this.maxSize && !(worst && outbids(payment, worst, this.chain.network))) throw later('The queue is full. Try a higher fee.');
     this.verify(payment, print, checked, beforeCheck);
     if (worst) this.remove(worst);
     this.payments.set(id, payment);
@@ -135,8 +149,8 @@ export class Queue {
   }
 
   verify(payment, print, checked, beforeCheck) {
-    const { signer } = keyRules(payment, this.chain.account(payment.from), reason => new Refused(reason));
-    const own = carried(payment);
+    const account = this.chain.account(payment.from), own = carried(payment);
+    const { signer } = keyRules(payment, account, reason => (own || account.keys.length ? new Refused(reason) : needsEarlier(new Refused(reason))));
     if (checked && (own || payment.checkedWith === signer)) {
       payment.checkedWith = signer;
       return;
@@ -164,6 +178,12 @@ export class Queue {
     payment.checkedWith = signer;
   }
 
+  // What this sender's waiting and held payments take together, fees included (1.2.7).
+  promised(from) {
+    const cost = (sum, { amount, fee }) => sum + amount + fee;
+    return [...(this.held.get(from)?.values() ?? [])].reduce(cost, (this.lines.get(from) ?? []).reduce(cost, 0n));
+  }
+
   // Keeps a payment that can't go in yet only because of its place in its sender's line, then refuses it all the
   // same (`refused`, with `held` set): it was not added, and isn't passed on until it is. Its signatures are checked
   // now, so a held payment always cost its sender real keys. Coins are checked when it goes in.
@@ -172,13 +192,14 @@ export class Queue {
     this.dropStale();
     const account = this.chain.account(from);
     if (payment.kind === 'keyChange' || nonce >= account.nonce + HOLD_AHEAD) return;
-    // Only from an account that could pay for it, so new empty accounts can't fill the room for free.
-    if (amount + fee > account.spendable) return;
     const mine = this.held.get(from) ?? new Map();
     if (mine.get(nonce)?.id === payment.id) return kept(refused); // the same one again: it is still held (1.2.5)
+    // Only from an account that could pay for it, together with all it has waiting and held here (1.2.7), so accounts with next to
+    // nothing can't fill the room for free.
+    if (this.promised(from) + amount + fee > account.spendable) return;
     if (mine.has(nonce) || mine.size >= HELD_PER_SENDER || this.heldCount >= this.maxHeld) return;
     this.verify(payment, print, false, beforeCheck); // the API's budget counts held payments too
-    mine.set(nonce, { id: payment.id, bytes: payment.bytes, at: Date.now() });
+    mine.set(nonce, { id: payment.id, bytes: payment.bytes, amount, fee, at: Date.now(), checkedWith: payment.checkedWith });
     this.held.set(from, mine);
     kept(refused);
   }
@@ -192,13 +213,25 @@ export class Queue {
       if (!entry) break;
       mine.delete(next);
       try {
-        this.fresh.push(this.accept(entry.bytes, { checked: true }));
+        this.fresh.push(this.accept(entry.bytes, { checked: true, checkedWith: entry.checkedWith }));
       } catch (error) {
         if (!(error instanceof Refused) || error.cheat) throw error;
+        // Only no room yet, or back from a lost block and the payment it needs isn't in one again: it stays held, for its 10 minutes (1.2.7).
+        if (error.later || (entry.back && error.needsEarlier)) mine.set(next, entry);
         break; // not enough coins after all, say: the rest wait behind it, and expire
       }
     }
     if (mine && !mine.size) this.held.delete(from);
+  }
+
+  // A payment that was waiting, or came back from a lost block, and has no room in its sender's line now: held instead of
+  // dropped (1.2.7). Its signatures were checked before. `back`: after a lost block, when
+  // what it needs may be in an earlier payment of that block, which must go in again first.
+  keep({ id, from, nonce, amount, fee, bytes, checkedWith }, back = false) {
+    const mine = this.held.get(from) ?? new Map();
+    if (mine.has(nonce) || nonce >= this.chain.account(from).nonce + HOLD_AHEAD || mine.size >= HELD_PER_SENDER || this.heldCount >= this.maxHeld) return;
+    mine.set(nonce, { id, bytes, amount, fee, at: Date.now(), checkedWith, back });
+    this.held.set(from, mine);
   }
 
   // Held payments that are too old, or whose counter a block has used already.
@@ -226,8 +259,8 @@ export class Queue {
     const item = decodeBridgeItem(Uint8Array.from(bytes), this.chain.network);
     if (this.bridgeItems.has(item.id)) throw new Refused('This bridge item was already sent.');
     if (this.bridgeItems.size >= MAX_BRIDGE) throw new Refused('Too many bridge items are waiting. Try again after the next block.');
-    beforeCheck?.(); // its signatures are checked next
-    const { taken, refused } = this.planBridge([...this.bridgeItems.values(), item]);
+    // `beforeCheck` runs right before its signatures are checked, after the free checks: one that fails those costs no budget (1.2.7).
+    const { taken, refused } = this.planBridge([...this.bridgeItems.values(), item], checked => { if (checked === item) beforeCheck?.(); });
     if (!taken.includes(item)) {
       const error = refused.get(item) ?? new Refused('This bridge item can\'t go in the next block.');
       if (error.cheat) error.badSignature = true; // counted against the node that sent it, like a bad payment
@@ -239,7 +272,7 @@ export class Queue {
 
   // The bridge items that can go in the next block, in their order (controls first, by number; then releases, by
   // first lock), and why each other one can't now.
-  planBridge(items = [...this.bridgeItems.values()]) {
+  planBridge(items = [...this.bridgeItems.values()], beforeVerify) {
     const rule = this.chain.network.bridge;
     const taken = [];
     const refused = new Map();
@@ -249,7 +282,13 @@ export class Queue {
       return { taken, refused };
     }
     let state = startBlock(this.chain.bridge, height, rule).state;
-    const verify = item => item.verified ?? (item.verified = signaturesValid(item, rule));
+    const verify = item => {
+      if (item.verified === undefined) {
+        beforeVerify?.(item);
+        item.verified = signaturesValid(item, rule);
+      }
+      return item.verified;
+    };
     const order = (a, b) => (a.kind !== b.kind ? (a.kind === 'bridgeControl' ? -1 : 1)
       : a.kind === 'bridgeControl' ? a.sequence - b.sequence : a.first < b.first ? -1 : a.first > b.first ? 1 : 0);
     let left = [...items].sort(order);
@@ -314,6 +353,8 @@ export class Queue {
     returned = returned.filter(item => !isBridge(item));
     // Keys may have changed, so a payment refused before may be good now.
     this.refused.clear();
+    this.stale.clear(); // a lost block may have undone the key change (1.2.7)
+    this.dropStale(); // first, so held payments that are over take no place from those that `keep` holds below
     const all = [...returned, ...this.payments.values()].sort((a, b) => (a.nonce < b.nonce ? -1 : a.nonce > b.nonce ? 1 : 0));
     this.payments.clear();
     this.lines.clear();
@@ -323,6 +364,11 @@ export class Queue {
         this.accept(payment.bytes, { checked: true, checkedWith: payment.checkedWith });
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
+        // No room in line now, or right behind one that is held. Behind one that is gone for good (expired, say) it goes too:
+        // kept out of sight, it could still be paid after its sender gave up on it and sent it again.
+        // After a lost block also one that needs an earlier payment of that block: its coins, or its account's keys (1.2.7).
+        const back = returned.length > 0;
+        if ((back && error.needsEarlier) || error.later || (payment.nonce > this.nextNonce(payment.from) && this.held.get(payment.from)?.has(payment.nonce - 1n))) this.keep(payment, back);
       }
     }
     // Then what was held for this block: it may have made room, or used counters held payments were waiting behind.
@@ -330,6 +376,18 @@ export class Queue {
     for (const from of [...this.held.keys()]) this.promote(from);
     // To pass on: payments back from a losing chain, and held ones that went in.
     return [...this.refreshBridge(bridgeBack), ...returned.filter(payment => this.payments.has(payment.id)), ...this.takeFresh().filter(payment => this.payments.has(payment.id))];
+  }
+
+  // Every waiting payment, to pass on to another node: the bridge items, then the best fee per byte first with each sender's payments in
+  // order, as `pick`, but not cut off at one block (1.2.7). A payment can't come before the ones ahead of it in its line, so it is
+  // sorted by the lowest fee per byte up to it.
+  all() {
+    const ranked = [...this.lines.values()].flatMap(line => {
+      let lowest = line[0];
+      return line.map(payment => ({ payment, lowest: (lowest = cheaper(payment, lowest) ? payment : lowest) }));
+    });
+    ranked.sort((a, b) => (cheaper(a.lowest, b.lowest) ? 1 : cheaper(b.lowest, a.lowest) ? -1 : 0));
+    return [...this.planBridge().taken, ...ranked.map(({ payment }) => payment)];
   }
 
   // The best fees per byte that fit in one block, keeping each sender's payments in order.

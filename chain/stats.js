@@ -55,8 +55,8 @@ export class Stats {
       return {
         power: seconds ? recent.reduce((sum, { difficulty }) => sum + Number(difficulty), 0) / seconds : 0,
         blockTime: recent.length ? seconds / recent.length : null,
-        day: { blocks: day.length, payments: day.reduce((sum, { count }) => sum + count, 0), miners: miners.size, fees: String(day.reduce((sum, { fees }) => sum + fees, 0n)) },
-        accounts: this.accounts(0, 1).total,
+        day: { blocks: day.length, payments: day.reduce((sum, { payments }) => sum + payments.length, 0), miners: miners.size, fees: String(day.reduce((sum, { fees }) => sum + fees, 0n)) },
+        accounts: this.accounts(0, 1).holders,
         size: recent.length ? Math.round(recent.reduce((sum, { size }) => sum + size, 0) / recent.length) : 0, // an average block, in bytes
         bytes: best.slice(1).reduce((sum, { size }) => sum + size, 0), // every block together
         started: best[1]?.time ?? null,
@@ -64,7 +64,7 @@ export class Stats {
         payments: this.chain.payments.size,
         half,
         miners: ranked.slice(0, 50).map(miner => ({ ...miner, earned: String(miner.earned) })),
-        dots: { from: Math.max(1, best.length - DOTS), payments: best.slice(Math.max(1, best.length - DOTS)).map(({ count }) => count) },
+        dots: { from: Math.max(1, best.length - DOTS), payments: best.slice(Math.max(1, best.length - DOTS)).map(({ payments }) => payments.length) }, // payments only: a block's `count` has its bridge items too (1.2.7)
       };
     });
   }
@@ -72,22 +72,24 @@ export class Stats {
   charts(span) {
     return this.once(`charts ${span}`, () => {
       const { best, tip } = this.chain;
-      const blocks = this.since(SPANS[span]).filter(({ height }) => height > 1);
+      const all = this.since(SPANS[span]), blocks = all.filter(({ height }) => height > 1);
       if (!blocks.length) return { points: [], waits: [] };
       const start = best[blocks[0].height - 1].time;
       const size = Math.max(1, (tip.time - start) / POINTS);
-      const groups = Array.from({ length: POINTS }, () => ({ work: 0, blocks: 0, payments: 0, fees: 0n, difficulty: 0, bytes: 0, height: 0, miners: new Set() }));
+      const groups = Array.from({ length: POINTS }, () => ({ work: 0, waits: 0, blocks: 0, payments: 0, fees: 0n, difficulty: 0, bytes: 0, height: 0, miners: new Set() }));
       const waits = Array(10).fill(0); // in halves of the planned block time
-      for (const block of blocks) {
+      for (const block of all) {
         const group = groups[Math.min(POINTS - 1, Math.max(0, Math.ceil((block.time - start) / size) - 1))];
-        group.work += Number(block.difficulty);
         group.blocks++;
-        group.payments += block.count;
+        group.payments += block.payments.length;
         group.fees += block.fees;
         group.difficulty = Number(block.difficulty);
         group.bytes += block.size;
         group.height = block.height;
         group.miners.add(block.miner);
+        if (block.height === 1) continue; // nothing came before the first block, so it has no wait, and no time its work was done in (1.2.7: it was left out whole)
+        group.work += Number(block.difficulty);
+        group.waits++;
         waits[Math.min(9, Math.floor((this.took(block) * 2) / this.chain.network.blockSeconds))]++;
       }
       let difficulty = Number(blocks[0].difficulty);
@@ -97,7 +99,7 @@ export class Stats {
         height = group.height || height;
         return {
           time: Math.round(start + size * (index + 1)), power: group.work / size, difficulty,
-          blockTime: size / Math.max(1, group.blocks), payments: group.payments, fees: String(group.fees),
+          blockTime: size / Math.max(1, group.waits), payments: group.payments, fees: String(group.fees),
           blocks: group.blocks, size: group.blocks ? Math.round(group.bytes / group.blocks) : 0, miners: group.miners.size, mined: String(mined(this.chain.network, height)),
         };
       });
@@ -148,7 +150,8 @@ export class Stats {
     return all.get(address) ?? [];
   }
 
-  // Everyone's balance, biggest first. Rewards that can't be spent yet count too.
+  // Every address the chain has an account for, biggest balance first. Rewards that can't be spent yet count too. `holders`: how many of
+  // them hold something (1.2.7). The list and `total` keep those that spent all they had: who checks a node compares every account.
   accounts(skip, limit) {
     const all = this.once('accounts', () => {
       const balances = new Map([...this.chain.accounts].map(([address, { balance }]) => [address, balance]));
@@ -159,6 +162,7 @@ export class Stats {
     });
     return {
       total: all.length,
+      holders: all.filter(([, balance]) => balance > 0n).length,
       accounts: all.slice(skip, skip + limit).map(([address, balance]) => ({
         address, balance: String(balance), payments: this.chain.history.get(address)?.length ?? 0, mined: this.mined(address).length,
       })),

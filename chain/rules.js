@@ -232,8 +232,9 @@ NETWORKS.testnet.onionSeeds = TESTNET_ONION_SEEDS; // not part of the genesis (g
 // up, and moves to the real chain as soon as it meets one node that has it.
 export const MAINNET_CHECKPOINTS = {
   5820: '8e001ce2fc0b3731846484eb56a4cfaeaa89aa85d713dc1409fb6987130ce292',
+  25640: 'ac93b78c772fbbe475b884c06cbd1fa9a273b474f8da7d3f7d4d5455bacad28f', // 1.2.8
 };
-export const MAINNET_MIN_WORK = 1_206_496_316_679n; // the chain's work at block 5820
+export const MAINNET_MIN_WORK = 4_226_063_453_053n; // the chain's work at block 25640 (1.2.8; 1_206_496_316_679n at block 5820 before)
 if (MAINNET_START) NETWORKS.mainnet = mainnetLike('Nostra', 'nostra-mainnet-1', MAINNET_START, { seeds: MAINNET_SEEDS, checkpoints: MAINNET_CHECKPOINTS, minWork: MAINNET_MIN_WORK, test: false, coin: 'N' });
 if (NETWORKS.mainnet) NETWORKS.mainnet.onionSeeds = MAINNET_ONION_SEEDS;
 

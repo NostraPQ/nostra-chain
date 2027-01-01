@@ -3,7 +3,7 @@
 //
 // Each record is: length 4 | SHA-256 of the block 32 | block
 import { createHash } from 'node:crypto';
-import { closeSync, fdatasyncSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fdatasyncSync, fstatSync, ftruncateSync, linkSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const HEAD = 36;
@@ -48,6 +48,7 @@ export function openStore(folder) {
     end = at;
   };
 
+  let closed = false;
   return {
     *load() {
       for (let at = 0; at < end;) {
@@ -58,6 +59,7 @@ export function openStore(folder) {
       }
     },
     append(bytes) {
+      if (closed) throw new Error('The saved chain is closed already.'); // its file number may belong to another file by now (1.2.7)
       const head = Buffer.alloc(HEAD);
       head.writeUInt32BE(bytes.length);
       sum(bytes).copy(head, 4);
@@ -74,27 +76,60 @@ export function openStore(folder) {
       return bytes;
     },
     close() {
+      if (closed) return;
+      closed = true;
       closeSync(file);
-      rmSync(lock, { force: true });
+      if (holder(lock) === process.pid) rmSync(lock, { force: true }); // never another node's (1.2.7)
     },
   };
 }
 
-function takeLock(lock) {
+// The lock holds its node's process number. It appears whole, with the number in it, so a second node never finds one that is still
+// empty, and one that was left behind is cleared by one node at a time, which looks at it again first (1.2.7: two nodes that started at
+// the same moment could both take the folder).
+const holder = lock => { // the process number in a lock, 0 when it holds none
+  try { const text = readFileSync(lock, 'utf8').trim(); return /^[1-9]\d{0,9}$/.test(text) ? Number(text) : 0; } catch { return 0; }
+};
+const isThere = error => { if (error.code !== 'EEXIST') throw error; return false; };
+function putLock(lock) {
+  const own = `${lock}.${process.pid}`;
+  writeFileSync(own, String(process.pid));
   try {
-    writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    linkSync(own, lock); // only one can
+    return true;
   } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    if (isRunning(Number(readFileSync(lock, 'utf8')))) {
-      const id = readFileSync(lock, 'utf8').trim();
+    if (error.code === 'EEXIST') return false;
+    try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); return true; } catch (error) { return isThere(error); } // a disk without links
+  } finally {
+    rmSync(own, { force: true });
+  }
+}
+function takeLock(lock) {
+  const old = path => { try { return Date.now() - statSync(path).mtimeMs > 10_000; } catch { return false; } };
+  const taken = () => { const id = holder(lock); return id ? isRunning(id) : existsSync(lock) && !old(lock); }; // no number: an older version may be writing it
+  const clearing = `${lock}.clearing`;
+  // A node stopped while it cleared an old lock leaves its .clearing behind: with its number in it, it goes at once, and an empty one
+  // (from an older version) once it is 10 seconds old. Until then the node waits, so a start right after such a stop still works (1.2.7).
+  const gone = () => { const id = holder(clearing); return id ? !isRunning(id) : old(clearing); };
+  for (const end = Date.now() + 15_000; !putLock(lock);) {
+    const id = holder(lock);
+    if (taken()) {
+      if (!id) throw new Error(`Another node is just starting in this folder: ${dirname(lock)}\nTry again in a few seconds. If no other node is there, delete the file ${lock}`);
       throw new Error(`Another node is already using this folder (process ${id}): ${dirname(lock)}\nStop that one first, or give this one a folder of its own with --folder. Only if process ${id} isn't a Nostra node, delete the file ${lock}`);
     }
-    writeFileSync(lock, String(process.pid));
+    if (Date.now() > end) throw new Error(`The file ${lock} was left by a node that stopped, and it can't be cleared. If no other node uses this folder, delete it and the file ${clearing}`);
+    let mine = false;
+    try { writeFileSync(clearing, String(process.pid), { flag: 'wx' }); mine = true; } catch (error) { isThere(error); }
+    if (mine) {
+      try { if (!taken()) rmSync(lock, { force: true }); } finally { rmSync(clearing, { force: true }); }
+    } else {
+      if (gone()) rmSync(clearing, { force: true });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
   }
 }
 
 function isRunning(id) {
-  if (!id) return false;
   try {
     process.kill(id, 0);
     return true;

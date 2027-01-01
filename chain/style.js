@@ -19,6 +19,17 @@ export const visible = text => text.replace(/\x1b\[[0-9;]*m/g, '');
 // can't move the cursor, clear the screen or write the clipboard (OSC 52) in this terminal (1.2.4).
 export const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/gu; // and from 1.2.4 bidi, zero-width and line separators
 export const parseClean = text => JSON.parse(text, (key, value) => (typeof value === 'string' ? value.replace(CONTROL, '') : value));
+// The same, from a node's answer, read up to `most` bytes: one without an end would fill this computer's memory (1.2.7).
+export async function readClean(response, most = 5_000_000) {
+  const parts = [];
+  let size = 0;
+  for await (const part of response.body ?? []) {
+    size += part.length;
+    if (size > most) throw new Error('The answer is far too long.'); // leaving the loop closes the connection
+    parts.push(part);
+  }
+  return parseClean(Buffer.concat(parts).toString('utf8'));
+}
 
 // Plain characters only, for a terminal whose font has no box drawing, blocks or braille: NOSTRA_ASCII=1, and the Linux
 // console (TERM=linux). Nothing on the screen says anything by its shape alone, so every line still reads. One character

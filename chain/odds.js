@@ -31,11 +31,14 @@ export function oddsWords(odds) {
   const { wait, chance, coins } = odds;
   const days = oneDecimal(wait / DAY);
   const hours = oneDecimal(wait / 3600);
-  const minutes = Math.max(1, Math.round(wait / 60));
+  const minutes = Math.round(wait / 60);
+  const seconds = Math.max(1, Math.round(wait));
+  // The unit is chosen by the rounded number, so it never says "60 minutes" or "24.0 hours" (1.2.7: under a minute it always said 1 minute).
   return {
-    wait: wait >= DAY ? `${days} day${days === '1.0' ? '' : 's'}`
-      : wait >= 3600 ? `${hours} hour${hours === '1.0' ? '' : 's'}`
-        : `${minutes} minute${minutes === 1 ? '' : 's'}`,
+    wait: Math.round(wait / 360) >= 240 ? `${days} day${days === '1.0' ? '' : 's'}`
+      : minutes >= 60 ? `${hours} hour${hours === '1.0' ? '' : 's'}`
+        : seconds >= 60 ? `${minutes} minute${minutes === 1 ? '' : 's'}`
+          : `${seconds} second${seconds === 1 ? '' : 's'}`,
     chance: chance > 0.99 ? 'over 99%' : chance < 0.01 ? 'under 1%' : `${Math.round(chance * 100)}%`,
     coins: sig3(coins),
   };
@@ -48,7 +51,8 @@ export function tryWorth(target, hash) {
   hash = BigInt(hash);
   if (hash <= 0n) return Infinity;
   const percent = Number((BigInt(target) * 10n ** 14n) / hash) / 1e12;
-  return Number(percent.toPrecision(3));
+  const rounded = Number(percent.toPrecision(3));
+  return hash > BigInt(target) && rounded >= 100 ? 99.9 : rounded; // rounding never makes a block of a try that isn't one (1.2.7)
 }
 
 // A try's worth in words: "14.6%" of a block, "0.00103%", or "a block" from 100% on. Never an exponent.

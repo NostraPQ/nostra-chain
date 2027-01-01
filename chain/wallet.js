@@ -10,14 +10,14 @@ import { exportBackup, suggestPassword } from './backup.js';
 import { decodeAddress } from './address.js';
 import { fromHex, toHex } from './bytes.js';
 import { addressOf, carried, checkHash, checkLattice, createKeys, decodePayment, FORMS, signKeyChange, signPayment } from './payment.js';
-import { addressFor, entropyToPhrase, keysFor, newEntropy, phraseToEntropy } from './phrase.js';
+import { addressFor, entropyToPhrase, keysFor, newEntropy, phraseToEntropy, wipeKeys } from './phrase.js';
 import { qrMatrix } from './qr.js';
 import { believableHeight, plannedHeight } from './believable.js';
 import { keyOf, networkOf, optionLines, printed, readOptions, settle, startNode, WALLET_COMMANDS, WALLET_OPTIONS } from './options.js';
 import { COIN, DEFAULT_NETWORK, expiryFrom, minFee, NETWORKS } from './rules.js';
-import { amber, bold, colours, dim, green, light, lilac, pad, panel, parseClean, red, table } from './style.js';
+import { amber, bold, colours, CONTROL, dim, green, light, lilac, pad, panel, parseClean, red, table } from './style.js';
 import { isVault, lockVault, openVault, passwordProblem } from './vault.js';
-import { askHidden, askLine, askPassword, checkOwn, isChecked, keyListProblem, markChecked, openWallet, ownPublicKeys, readWallet, saveWallet } from './wallet-file.js';
+import { askHidden, askLine, askPassword, bytesOf, checkOwn, isChecked, keyListProblem, markChecked, openWallet, ownPublicKeys, readWallet, saveWallet } from './wallet-file.js';
 import { MAIN, nameProblem, walletStore } from './wallet-store.js';
 
 const LAUNCHED = Boolean(process.env.NOSTRA_LAUNCHER); // started as `nostra wallet …`
@@ -48,6 +48,7 @@ const helpOf = name => {
   const row = ([line, what]) => `  ${line.padEnd(22)}${what}`;
   return [`${started(name)}: ${c.what}`, '', `  ${started(name)}${c.args ? ` ${c.args}` : ''}`, ...(own.length ? ['', ...own.map(row)] : []), '', 'For every wallet command', ...all.map(row), ...(c.more ? ['', ...c.more] : [])].join('\n');
 };
+const whyNoDefault = () => { try { store.default(); return ''; } catch (error) { return error.message; } };
 function safely(work, otherwise) { try { return work(); } catch { return otherwise; } }
 
 // --- What was typed -------------------------------------------------------------------------------------------------
@@ -71,6 +72,18 @@ try {
     if (rest.length > (c.max ?? 0)) throw new Error(`${started(name)} has a word too many${!rest[c.max ?? 0] || (c.args?.includes('amount') && /^[\d.,]{1,20}$/.test(rest[c.max ?? 0])) ? `: "${rest[c.max ?? 0]}"` : ''}. ${c.extra ? `${c.extra} ` : ''}See ${started(name)} --help.`);
   }
   read.values = settle(WALLET_OPTIONS, read.values);
+  // The file's name stands on the panel that asks before a payment: with line breaks or colour codes in it, it could draw other rows over
+  // the real ones (1.2.7).
+  if (read.values.file?.search(CONTROL) >= 0) throw new Error('The file name after --file has characters in it that can\'t be shown (a line break or a control code). Rename the file first.');
+  // `use` takes a name, and one place for a new wallet is enough: what would be left out without a word is refused (1.2.7).
+  if (c && !read.values.help) {
+    if (name === 'use') for (const key of ['file', 'wallet']) if (read.given.has(key)) throw new Error(`${started(name)} takes the name of a wallet from the list, without --${key}: ${RUN} use <name>. ${RUN} list shows them.`);
+    if (c.options?.includes('name')) {
+      const { name: called, wallet, file } = read.values;
+      if (file !== undefined && (called !== undefined || wallet !== undefined)) throw new Error('Give the new wallet a name with --name, or a file with --file, not both.');
+      if (called !== undefined && wallet !== undefined && called !== wallet) throw new Error('--name and --wallet give the new wallet two different names. Use --name.');
+    }
+  }
 } catch (error) {
   refuse(error.message);
 }
@@ -80,8 +93,10 @@ options.api ??= process.env.NOSTRA_API || undefined;
 const command = options.help ? 'help' : typed;
 const about = options.help ? typed : words[0]; // help: which command
 // Commands for people to run next, on the same network, node and wallet as this one.
-const nextTx = id => printed(`${RUN_TX} ${String(id).slice(0, 10)}`, { network: options.network, api: typedApi, file: options.file, wallet: options.wallet }); // the wallet too: a payment that waits is found in its own list
-const nextOf = (what, wallet = options.wallet) => printed(`${RUN} ${what}`, { network: options.network, api: typedApi, file: options.file, wallet });
+// The default wallet is named too when there are others: `use` may choose another one before the command is run (1.2.7).
+let byDefault; // set where the wallet is chosen
+const nextTx = id => printed(`${RUN_TX} ${String(id).slice(0, 10)}`, { network: options.network, api: typedApi, file: options.file, wallet: options.wallet ?? byDefault }); // the wallet too: a payment that waits is found in its own list
+const nextOf = (what, wallet = options.wallet ?? byDefault) => printed(`${RUN} ${what}`, { network: options.network, api: typedApi, file: options.file, wallet });
 const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 // Every panel ends with the network's tag, such as TESTNET, so the amounts don't need to say it.
 const walletPanel = (title, rows) => panel(title, rows, undefined, options.network);
@@ -102,6 +117,7 @@ function chosen() {
   }
   const name = options.wallet ?? store.default();
   if (!store.has(name)) throw noWallet(name);
+  if (options.wallet === undefined && (name !== MAIN || store.names().length > 1)) byDefault = name;
   return { name, file: store.fileOf(name) };
 }
 // The wallet a command works on, read from its file (nothing secret: that needs the password).
@@ -157,6 +173,8 @@ function readRecipient(input) {
   // Some terminals cut a link at the "&" or the "=", Windows even in quotes. What is left must not be read as a link that names no network.
   if (link && (link[2] === '' || on === '' || asks.get('amount') === '')) throw new Error('This link was cut off on its way here. Write the address and the amount as two words instead, and --network for its network. Nothing was sent.');
   const plainly = key => key.toLowerCase().replace(/^amp;/, '');
+  // Cut in the middle of a word ("?amount=1.5&net"), it would be read as a link that names no network. `note` is the wallet app's (1.2.7).
+  if (keys.some(key => !['network', 'amount', 'note'].includes(plainly(key)))) throw new Error('This link has a part this wallet doesn’t know, or it was cut off on its way here. Write the address and the amount as two words instead, and --network for its network. Nothing was sent.');
   if (keys.some((key, i) => ['network', 'amount'].includes(plainly(key)) && (key !== plainly(key) || keys.indexOf(key) !== i))) throw new Error('This link isn’t written the way a payment link is. Ask for a new one, or write the address and the amount as two words. Nothing was sent.');
   if (on !== null && on !== options.network) {
     const known = Object.hasOwn(NETWORKS, on);
@@ -226,6 +244,7 @@ async function readAccount(address) {
   const account = await api(`accounts/${address}`);
   const wrong = what => new Error(`The node’s answer about this account isn’t right (${what}). Nothing was signed. Use your own node (--api <port>), or another one.`);
   for (const field of ['balance', 'spendable', 'nonce', 'nextNonce']) if (typeof account[field] !== 'string' || !DECIMAL.test(account[field])) throw wrong(field);
+  if (BigInt(account.spendable) > BigInt(account.balance)) throw wrong('spendable'); // more to spend than there is (1.2.7)
   if (typeof account.keysStored !== 'boolean') throw wrong('keysStored');
   if (!Number.isInteger(account.generation) || account.generation < 0 || account.generation > 0xffff_ffff) throw wrong('generation');
   const whole = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);
@@ -305,10 +324,13 @@ function chooseFee(size, network) {
 }
 
 // A payment's last block comes from the node's height, so a node that made one up could get a payment signed that stays
-// valid for years. The clock says how far the chain can be (rules.js).
+// valid for years. The clock says how far the chain can be (rules.js). How far it must be at least, the clock can't say: blocks may come
+// slowly for hours. Only the newest checkpoint is sure, a block the chain had when this version was made. From a height below it, a
+// payment would be signed that is out of date already (1.2.7).
 function heightProblem(network, height) {
   if (!Number.isSafeInteger(height) || height < 0) return 'The node gave no block height. Nothing was signed. Choose another node with --api.';
-  const most = believableHeight(network);
+  const most = believableHeight(network), least = Math.max(0, ...Object.keys(network.checkpoints ?? {}).map(Number));
+  if (height < least) return `This node says the chain is at block ${height.toLocaleString('en-GB')}, but it was at block ${least.toLocaleString('en-GB')} already when this version was made. Nothing was signed. Choose another node with --api, or wait until this one has the whole chain.`;
   return height > most ? `This node says the chain is at block ${height.toLocaleString('en-GB')}, but it can't be past about block ${most.toLocaleString('en-GB')} yet. Nothing was signed. Choose another node with --api, or check this computer's clock.` : null;
 }
 
@@ -337,7 +359,7 @@ async function prepare() {
 async function proveCounter(prepared, password) {
   const { prove, file, account } = prepared;
   if (!prove) return;
-  const own = await ownPublicKeys(file, Number(account.generation ?? 0), password);
+  const own = await ownPublicKeys(file, Number(account.generation ?? 0), password, prepared.wallet);
   const same = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
   const at = own.findIndex(keys => same(keys.lattice, prove.keys.lattice) && same(keys.hash, prove.keys.hash));
   if (at >= 0) return generationProblem(account, at + 1, prove.payment); // own[0] is generation 1
@@ -434,7 +456,8 @@ async function changeJournal(file, change) {
 function writeJournal(file, list) {
   if (!list.length) return rmSync(journalOf(file), { force: true });
   const fresh = `${journalOf(file)}.${process.pid}.new`; // its own name: two sends can write at the same time (1.2.4)
-  writeFileSync(fresh, JSON.stringify(list, null, 2), { mode: 0o600 });
+  rmSync(fresh, { force: true }); // a name planted there (a link to a file elsewhere) is removed first and never written through (1.2.8)
+  writeFileSync(fresh, JSON.stringify(list, null, 2), { flag: 'wx', mode: 0o600 });
   renameSync(fresh, journalOf(file));
 }
 // Sorts this wallet's earlier payments on this network: `waiting` (the node has it), `lost` (the node doesn't, and its
@@ -510,7 +533,7 @@ async function earlier(file, network, address, account, height = null) {
   if (changed || keep.length !== all.length) {
     const key = p => `${p.network} ${p.id}`, mine = new Set(all.map(key)), kept = new Map(keep.map(p => [key(p), p]));
     await changeJournal(file, () => {
-      const now = safely(() => readJournal(file), []); // gone or damaged since it was read above: that one still holds (1.2.5)
+      const now = readJournal(file); // gone since it was read above: that one still holds (1.2.5). Damaged: it stops here, and the file stays (1.2.7)
       return (now.length ? now : all).flatMap(p => (kept.has(key(p)) ? [kept.get(key(p))] : mine.has(key(p)) ? [] : [p]));
     });
   }
@@ -545,12 +568,40 @@ async function submit(payment, file, { resend = false, again = resend, at } = {}
   throw Object.assign(sent.error, { id: payment.id });
 }
 
+// Several answers of the node that belong together. A block that comes in between moves coins from one answer to the next, and a payment
+// would count twice (1.2.7). So when the chain's tip changed meanwhile, everything is read again, a few times at most: `steady` is false
+// when a block came each time.
+async function together(read) {
+  const tipOf = status => `${status.height} ${status.tip}`;
+  let status = await nodeStatus();
+  for (let tries = 1; ; tries++) {
+    const got = await read(), after = await nodeStatus().catch(() => status);
+    const steady = tipOf(after) === tipOf(status);
+    status = after;
+    if (steady || tries === 4) return { status, got, steady };
+  }
+}
+const UNSTEADY = 'Blocks came in while this was read, so a payment may be counted twice or not at all. Run it again in a moment.';
+
+// Payments of this account that wait for a block, by the node's word.
+const outgoing = (account, address) => (account.payments ?? []).filter(p => !p.height && p.from === address);
+
 // What is on its way. Payments this account sent that aren't in a block yet are in its own list. Payments coming
 // to it aren't in its account yet, so they are picked from the node's list of waiting payments (its newest 100).
-const waitingNow = () => api('payments?limit=100').then(list => (Array.isArray(list.waiting) ? list.waiting : []).filter(p => p && DECIMAL.test(p.amount) && DECIMAL.test(p.fee)), () => []);
-function pending(account, address, waiting = []) {
-  const out = (account.payments ?? []).filter(p => !p.height && p.from === address);
-  const into = waiting.filter(p => p.to === address && p.from !== address);
+// `sure` is false when that list is full, so there may be more, and `known` is false when the node didn't give one: then nothing is said
+// to be 0 that isn't known to be (1.2.7).
+const WAITING = 100;
+const waitingNow = () => api(`payments?limit=${WAITING}`).then(({ waiting: list }) => (Array.isArray(list)
+  ? { known: true, sure: list.length < WAITING, list: list.filter(p => p && DECIMAL.test(p.amount) && DECIMAL.test(p.fee)) }
+  : { known: false, sure: false, list: [] }), () => ({ known: false, sure: false, list: [] }));
+const UNKNOWN_IN = 'not known: the node didn’t give its list of waiting payments', MAYBE_MORE = 'maybe more: the node has many payments waiting and shows its newest';
+// For --json: null when it isn't known, and `pendingInComplete: false` whenever more may be coming.
+const comingIn = (units, { known, sure }) => ({ pendingIn: known ? plain(units) : null, ...(!sure && { pendingInComplete: false }) });
+function pending(account, address, { list: waiting }) {
+  const out = outgoing(account, address);
+  // One that is in a block by now is in the balance already: the list of waiting ones was read a moment earlier (1.2.7).
+  const arrived = new Set((account.payments ?? []).filter(p => p.height).map(p => p.id));
+  const into = waiting.filter(p => p.to === address && p.from !== address && !arrived.has(p.id));
   return {
     out: out.length, outUnits: out.reduce((sum, p) => sum + BigInt(p.amount) + BigInt(p.fee), 0n),
     in: into.length, inUnits: into.reduce((sum, p) => sum + BigInt(p.amount), 0n),
@@ -569,14 +620,18 @@ const passwordFor = name => askPassword(store.names().length > 1 || options.wall
 // Before an address is shown to be paid to: a wallet file this program didn't make, or one changed since it was last
 // opened here, has its address checked once with its password (the address stands outside the lock). A script without
 // NOSTRA_PASSWORD gets the address with a warning on stderr, and "checked": false in --json.
-async function firstLook(name, file) {
-  if (isChecked(file)) return true;
+// For the commands that show an address without asking for the password (balance, history, list, overview): a file whose address
+// this user hasn't checked is marked, never shown as if it were checked (1.2.8).
+const NOT_CHECKED = 'not checked yet: run receive once, with the password, before anyone pays to it';
+const checkedFile = file => { try { return isChecked(readFileSync(file)); } catch { return false; } };
+async function firstLook(name, file, wallet) {
+  if (isChecked(bytesOf(wallet))) return true;
   if (!tty && !process.env.NOSTRA_PASSWORD) {
     console.error(amber(`This wallet file hasn't been opened with its password by this user since 1.2.5, so its address isn't checked yet. Before anyone pays to it, run ${nextOf('receive')} in a terminal.`));
     return false;
   }
   if (!process.env.NOSTRA_PASSWORD) console.error(dim('The address of this wallet file isn\'t checked here yet: its password checks it, once. From 1.2.5 that also goes for files checked before.'));
-  await openWallet(file, 0, await passwordFor(name));
+  wipeKeys(await openWallet(file, 0, await passwordFor(name), wallet)); // the very file whose address is shown; the keys aren't needed (1.2.8)
   return true;
 }
 
@@ -591,14 +646,14 @@ async function newPassword() {
 
 async function writeNew(file, entropy, password) {
   const address = addressFor(entropy);
-  const vault = await lockVault({ address, secret: { kind: 'phrase', entropy, generation: 0 }, password });
+  const text = JSON.stringify(await lockVault({ address, secret: { kind: 'phrase', entropy, generation: 0 }, password }), null, 2);
   mkdirSync(dirname(resolve(file)), { recursive: true, mode: 0o700 });
   try {
-    writeFileSync(file, JSON.stringify(vault, null, 2), { flag: 'wx', mode: 0o600 });
+    writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     throw error.code === 'EEXIST' ? new Error(`${file} already has a wallet. Choose another name or file.`) : error;
   }
-  markChecked(file); // made here, from its own words
+  markChecked(text); // made here, from its own words
   return address;
 }
 
@@ -718,7 +773,8 @@ async function checkSigned(id, network) {
 }
 
 // --- The commands ---------------------------------------------------------------------------------------------------
-const wordsOf = name => printed(`${RUN} export-backup --words`, { file: options.file, wallet: name === MAIN ? undefined : name });
+// The main wallet is named too, unless it is the only one: another one can be the default, and its words would be written down (1.2.7).
+const wordsOf = name => printed(`${RUN} export-backup --words`, { file: options.file, wallet: name === MAIN && store.names().length < 2 && !whyNoDefault() ? undefined : name });
 const commands = {
   async new() {
     const { name, file } = making();
@@ -746,12 +802,16 @@ const commands = {
   // Every wallet on this computer. Needs no node and no password.
   async list() {
     const wallets = store.list();
+    const missing = whyNoDefault();
+    if (missing) console.error(amber(missing));
+    for (const w of wallets) if (w.address && !checkedFile(w.file)) w.checked = false;
     answer({ default: wallets.find(w => w.default)?.name ?? null, wallets }, () => {
       console.log(panel('WALLETS', [])); // no network tag: the same wallets work on every network
       if (!wallets.length) return console.log(`  ${dim('No wallet yet. Make one with:')} ${RUN} new`);
       const wide = !process.stdout.isTTY || (process.stdout.columns ?? 80) >= 92;
-      console.log(table(['', 'Name', 'Address', 'File'], wallets.map(w => [w.default ? lilac('●') : ' ', bold(w.name), w.address ? (wide ? w.address : short(w.address)) : red(w.kind), dim(w.kind === 'older file' ? 'older file, no 24 words' : w.address ? basename(w.file) : '')])));
+      console.log(table(['', 'Name', 'Address', 'File'], wallets.map(w => [w.default ? lilac('●') : ' ', bold(w.name), w.address ? `${wide ? w.address : short(w.address)}${w.checked === false ? amber(' (not checked)') : ''}` : red(w.kind), dim(w.kind === 'older file' ? 'older file, no 24 words' : w.address ? basename(w.file) : '')])));
       console.log(`\n  ${lilac('●')} ${dim('the default wallet. Choose another:')} ${RUN} use <name>${dim('. For one command:')} --wallet <name>`);
+      if (wallets.some(w => w.checked === false)) console.log(`  ${amber(`(not checked): ${NOT_CHECKED}.`)}`);
     });
   },
 
@@ -765,39 +825,47 @@ const commands = {
 
   // Every wallet with what it holds, in one table.
   async overview() {
-    const wallets = store.list().filter(w => w.address);
-    if (!wallets.length) throw noWallet(MAIN);
-    const status = await nodeStatus();
-    const waiting = await waitingNow();
-    const rows = await Promise.all(wallets.map(async w => {
-      const account = await readAccount(w.address);
-      return { ...w, balance: BigInt(account.balance), spendable: BigInt(account.spendable), ...pending(account, w.address, waiting) };
-    }));
+    const all = store.list(), wallets = all.filter(w => w.address), damaged = all.filter(w => !w.address);
+    // A file that can't be read is said, since the total is without it (1.2.7: it was left out without a word).
+    if (!wallets.length) throw damaged.length ? new Error(`No wallet file here can be read: ${damaged.map(w => w.file).join(', ')}. Put back your copy, or restore it from the 24 words.`) : noWallet(MAIN);
+    const { status, steady, got: { waiting, rows } } = await together(async () => {
+      const waiting = await waitingNow();
+      return { waiting, rows: await Promise.all(wallets.map(async w => {
+        const account = await readAccount(w.address);
+        return { ...w, checked: checkedFile(w.file), balance: BigInt(account.balance), spendable: BigInt(account.spendable), ...pending(account, w.address, waiting) };
+      })) };
+    });
+    if (!steady) console.error(amber(UNSTEADY));
     const sum = key => rows.reduce((total, row) => total + row[key], 0n);
     const moving = row => [row.outUnits ? `−${toCoins(row.outUnits)}` : '', row.inUnits ? `+${toCoins(row.inUnits)}` : ''].filter(Boolean).join('  ') || '-';
     answer({
       network: status.network, height: status.height, synced: !unsure(status),
-      wallets: rows.map(r => ({ name: r.name, default: r.default, address: r.address, balance: plain(r.balance), spendable: plain(r.spendable), pendingOut: plain(r.outUnits), pendingIn: plain(r.inUnits), file: r.file })),
-      total: { balance: plain(sum('balance')), spendable: plain(sum('spendable')), pendingOut: plain(sum('outUnits')), pendingIn: plain(sum('inUnits')) },
+      wallets: rows.map(r => ({ name: r.name, default: r.default, address: r.address, ...(!r.checked && { checked: false }), balance: plain(r.balance), spendable: plain(r.spendable), pendingOut: plain(r.outUnits), ...comingIn(r.inUnits, waiting), file: r.file })),
+      ...(damaged.length && { unreadable: damaged.map(w => ({ name: w.name, file: w.file })) }),
+      total: { balance: plain(sum('balance')), spendable: plain(sum('spendable')), pendingOut: plain(sum('outUnits')), ...comingIn(sum('inUnits'), waiting) },
     }, () => {
       behindNote(status);
       console.log(walletPanel('OVERVIEW', []));
-      const lines = rows.map(r => [r.default ? lilac('●') : ' ', bold(r.name), dim(short(r.address)), bold(toCoins(r.balance)), toCoins(r.spendable), r.outUnits || r.inUnits ? amber(moving(r)) : dim('-')]);
+      const lines = rows.map(r => [r.default ? lilac('●') : ' ', bold(r.name), r.checked ? dim(short(r.address)) : `${dim(short(r.address))} ${amber('(not checked)')}`, bold(toCoins(r.balance)), toCoins(r.spendable), r.outUnits || r.inUnits ? amber(moving(r)) : dim('-')]);
+      for (const w of damaged) lines.push([w.default ? lilac('●') : ' ', bold(w.name), red('can’t be read'), '-', '-', '-']);
       if (rows.length > 1) lines.push(['', dim('Total'), '', bold(lilac(toCoins(sum('balance')))), toCoins(sum('spendable')), sum('outUnits') || sum('inUnits') ? amber(moving({ outUnits: sum('outUnits'), inUnits: sum('inUnits') })) : dim('-')]);
       console.log(table(['', 'Wallet', 'Address', `Balance ${UNIT}`, `Spendable ${UNIT}`, `Pending ${UNIT}`], lines, [3, 4, 5]));
       console.log(`\n  ${dim(`Block ${status.height.toLocaleString('en-GB')}. Pending: − on its way out with fees, + on its way in, until the next block.`)}`);
+      if (!waiting.sure) console.log(`  ${amber(`Coming in: ${waiting.known ? MAYBE_MORE : UNKNOWN_IN}.`)}`);
+      if (rows.some(r => !r.checked)) console.log(`  ${amber(`(not checked): ${NOT_CHECKED}.`)}`);
+      if (damaged.length) console.log(`  ${red(`The total is without ${damaged.map(w => w.name).join(', ')}: that wallet file can’t be read.`)} ${dim('Put back your copy, or restore it from the 24 words.')}`);
     });
   },
 
   async address() {
     const { name, file, wallet } = current();
-    const checked = await firstLook(name, file);
+    const checked = await firstLook(name, file, wallet);
     answer({ wallet: name, address: wallet.address, ...(!checked && { checked }) }, () => console.log(wallet.address));
   },
 
   async receive() {
-    const { name, file, wallet: { address } } = current();
-    const checked = await firstLook(name, file);
+    const { name, file, wallet } = current(), { address } = wallet;
+    const checked = await firstLook(name, file, wallet);
     const amount = words[0] ? toUnits(words[0]) : null;
     const link = amount ? `nostra:${address}?network=${options.network}&amount=${plain(amount)}` : address;
     answer({ wallet: name, address, ...(amount && { amount: plain(amount), link }), ...(!checked && { checked }) }, () => {
@@ -809,14 +877,14 @@ const commands = {
   },
 
   async balance() {
-    const { name, wallet: { address } } = current();
-    const status = await nodeStatus();
-    const account = await readAccount(address);
-    const moving = pending(account, address, await waitingNow());
+    const { name, wallet } = current(), { address } = wallet, checked = isChecked(bytesOf(wallet));
+    const { status, steady, got: [waiting, account] } = await together(async () => [await waitingNow(), await readAccount(address)]);
+    if (!steady) console.error(amber(UNSTEADY));
+    const moving = pending(account, address, waiting);
     const locked = BigInt(account.balance) - BigInt(account.spendable);
     answer({
-      wallet: name, address, balance: plain(account.balance), spendable: plain(account.spendable), unlocking: plain(locked),
-      pendingOut: plain(moving.outUnits), pendingIn: plain(moving.inUnits), waiting: moving.out,
+      wallet: name, address, ...(!checked && { checked }), balance: plain(account.balance), spendable: plain(account.spendable), unlocking: plain(locked),
+      pendingOut: plain(moving.outUnits), ...comingIn(moving.inUnits, waiting), waiting: moving.out,
       mined: account.mined?.count ?? 0, payments: account.count ?? 0, keyGeneration: account.generation ?? 0, network: status.network, synced: !unsure(status),
     }, () => { behindNote(status); console.log(walletPanel('BALANCE', [
       ...(options.file === undefined && store.names().length > 1 ? [['Wallet', bold(name)]] : []),
@@ -824,10 +892,11 @@ const commands = {
       ['Spendable', `${money(account.spendable)}${locked > 0n ? dim(`   ${money(locked)} of mining rewards still unlocking`) : ''}`],
       ...(moving.out ? [['Waiting', amber(`${many(moving.out, 'payment')} out, ${money(moving.outUnits)} with fees`)]] : []),
       ...(moving.in ? [['Coming in', amber(`${many(moving.in, 'payment')}, ${money(moving.inUnits)}, at the next block`)]] : []),
+      ...(waiting.sure ? [] : [[moving.in ? '' : 'Coming in', amber(waiting.known ? MAYBE_MORE : UNKNOWN_IN)]]),
       ['Mined', many(account.mined?.count ?? 0, 'block')],
       ['Payments', (account.count ?? 0).toLocaleString('en-GB')],
       ...(account.generation ? [['Keys', `changed ${account.generation} time${account.generation === 1 ? '' : 's'}${account.keyChangeWaiting ? amber('  (a change is waiting)') : ''}`]] : []),
-      ['Address', dim(address)],
+      ['Address', checked ? dim(address) : `${dim(address)}\n${amber(NOT_CHECKED)}`],
     ])); });
   },
 
@@ -867,10 +936,13 @@ const commands = {
       throw new Error(`The node didn't answer about an earlier payment from this wallet: ${open.map(describe).join('; ')}. So it isn't known whether that one went in. Nothing was sent. Run the same command again in a moment. To send without knowing: add --again.`);
     }
     const fee = chooseFee(FORMS[account.keysStored ? 2 : 1].size, network);
-    const left = BigInt(account.spendable) - amount - fee;
+    // The node counts this account's waiting payments first, so they are taken off here too (1.2.7: before, one that couldn't go in was
+    // signed and sent, and "Left after" was too high). One with this same counter isn't among them: the node doesn't have it.
+    const leaving = outgoing(account, wallet.address), taken = leaving.reduce((sum, p) => sum + BigInt(p.amount) + BigInt(p.fee), 0n);
+    const free = BigInt(account.spendable) - taken, left = free - amount - fee;
     if (left < 0n) {
       const unlocking = BigInt(account.balance) - BigInt(account.spendable);
-      throw new Error(`Not enough ${UNIT}. This wallet can spend ${money(account.spendable)} now, and this payment needs ${money(amount + fee)} with the fee: ${money(-left)} short.${unlocking > 0n ? ` ${money(unlocking)} more is mining rewards that unlock 20 blocks after they were mined.` : ''} Nothing was sent.`);
+      throw new Error(`Not enough ${UNIT}. This wallet can spend ${money(free > 0n ? free : 0n)} now, and this payment needs ${money(amount + fee)} with the fee: ${money(free > 0n ? -left : amount + fee)} short.${taken ? ` ${money(taken)} is on its way out already, in ${many(leaving.length, 'payment')} waiting for a block.` : ''}${unlocking > 0n ? ` ${money(unlocking)} more is mining rewards that unlock 20 blocks after they were mined.` : ''} Nothing was sent.`);
     }
     if (!options.yes) {
       if (!tty || options.json) throw new Error(`send shows the payment and asks before it sends. In a script${options.json ? ', or with --json' : ''}, add --yes.`);
@@ -901,10 +973,13 @@ const commands = {
     if (keyProblem) throw new Error(keyProblem);
     const password = await passwordFor(name);
     await proveCounter(prepared, password);
-    const keys = await openWallet(file, account.generation, password);
+    const keys = await openWallet(file, account.generation, password, wallet);
     // Once the chain keeps this account's keys, the payment leaves them out and is about 2 KB smaller.
     const from = account.keysStored ? wallet.address : undefined;
-    const payment = decodePayment(signPayment(keys, { to, amount, fee, nonce: BigInt(account.nextNonce), from, expires }, network), network);
+    let payment;
+    try {
+      payment = decodePayment(signPayment(keys, { to, amount, fee, nonce: BigInt(account.nextNonce), from, expires }, network), network);
+    } finally { wipeKeys(keys); } // this was their only use: sending again and waiting need only the signed bytes (1.2.7)
     // What was signed pays from this wallet's own address, whatever keys were opened.
     if (payment.from !== wallet.address) throw new Error('The signed payment doesn’t come from this wallet’s address. Nothing was sent. Check the wallet file.');
     // Written down before it leaves, so it is known even if the answer never comes.
@@ -944,7 +1019,7 @@ const commands = {
   async tx() {
     const network = theNetwork();
     checkId(words[0]); // before a node is asked: a missing id isn't a missing node
-    const status = await nodeStatus(network);
+    const status = await nodeStatus(network), synced = !unsure(status);
     const id = await wholeId(words[0]);
     const seen = await api(`payments/${id}`).catch(error => {
       throw error.status === 404 ? new Error(`The node knows no payment with the id ${id}. It may be on another network (--network), or not sent yet.`) : error;
@@ -965,17 +1040,18 @@ const commands = {
     const mark = (good, name) => (good === null ? amber('not checked: the node gave no keys') : good && nodeKeys ? `${amber('✓ valid with the keys the node gave')} ${dim(`${name}; those keys aren’t checked against the address`)}` : good ? `${green('✓ valid')} ${dim(`${name}, checked on this computer`)}` : red(`✗ NOT valid (${name})`));
     const keyNote = { carried: 'carried in the payment, and they make the sender’s address', first: 'kept by the chain, and they make the sender’s address', changed: `kept by the chain since the sender’s key change (the node’s word)`, missing: 'the node didn’t give them' }[checked.keys];
     answer({
-      id, status: seen.height ? 'confirmed' : 'waiting', height: seen.height, confirmations: seen.confirmations, time: seen.time, statusFrom: 'the node',
-      ...(network.settled && { settled: seen.confirmations >= network.settled, settledAt: network.settled }),
+      id, status: seen.height ? 'confirmed' : 'waiting', height: seen.height, confirmations: seen.confirmations, time: seen.time, statusFrom: 'the node', synced,
+      // Never settled by the word of a node that isn't synced: the block may be on a branch that is gone (1.2.7).
+      ...(network.settled && { settled: synced && seen.confirmations >= network.settled, settledAt: network.settled }),
       kind: p.kind, from: p.from, to: p.to, amount: plain(p.amount), fee: plain(p.fee), nonce: String(p.nonce), ...(key && { keyGeneration: p.generation }),
       expires: p.expires || null, bytes: p.bytes.length,
       signatures: { 'ML-DSA-65': checked.lattice, 'SLH-DSA-SHA2-128s': checked.hash, keys: checked.keys, keysChecked: checked.keys === 'carried' || checked.keys === 'first' },
       verdict: checked.lattice === false || checked.hash === false ? 'invalid' : nodeKeys ? 'keys-from-node' : checked.lattice && checked.hash ? 'valid' : 'not-checked',
       ...(differs.length && { nodeDisagrees: differs }),
       ...(link && { explorer: link }),
-    }, () => console.log(walletPanel(key ? 'KEY CHANGE' : 'PAYMENT', [
+    }, () => { behindNote(status); console.log(walletPanel(key ? 'KEY CHANGE' : 'PAYMENT', [
       ['Status', seen.height
-        ? `${green('✓')} In block ${bold(`#${seen.height.toLocaleString('en-GB')}`)}  ${dim(many(seen.confirmations, 'confirmation') + (network.settled ? (seen.confirmations >= network.settled ? ', settled' : ` of the ${network.settled} that settle it`) : '') + ', the node says')}`
+        ? `${green('✓')} In block ${bold(`#${seen.height.toLocaleString('en-GB')}`)}  ${dim(many(seen.confirmations, 'confirmation') + (network.settled ? (seen.confirmations >= network.settled ? (synced ? ', settled' : '') : ` of the ${network.settled} that settle it`) : '') + ', the node says')}`
         : `${amber('Waiting for a block')}  ${dim(`the chain is at block ${status.height.toLocaleString('en-GB')}${p.expires ? `, and this is valid until block ${p.expires.toLocaleString('en-GB')}` : ''}`)}`],
       ...(differs.length ? [['Node', red(`its answer doesn’t match the signed payment (${differs.join(', ')}). Shown here: the signed payment.`)]] : []),
       ...(key ? [['Account', who(p.from)], ['New keys', `generation ${p.generation} to ${p.generation + 1}, for the same address`]] : [['Amount', bold(money(p.amount))]]),
@@ -988,7 +1064,7 @@ const commands = {
       ['Public keys', dim(keyNote)],
       ['Id', id],
       ...(link ? [['Explorer', link]] : []),
-    ])));
+    ])); });
     if (checked.lattice === false || checked.hash === false || differs.length) process.exitCode = 1;
     // 2: the signatures weren't checked against the address: valid only with keys the node gave, or the
     // node gave no keys at all.
@@ -1012,14 +1088,14 @@ const commands = {
   },
 
   async history() {
-    const { name, wallet: { address } } = current();
+    const { name, wallet } = current(), { address } = wallet, checked = isChecked(bytesOf(wallet));
     const status = await nodeStatus();
     const account = await readAccount(address);
     const list = account.payments ?? [];
     const shown = options.all ? list : list.slice(0, 20);
     const kindOf = p => (p.kind === 'keyChange' ? 'key' : p.from === address && p.to === address ? 'self' : p.from === address ? 'out' : 'in');
     if (options.json) {
-      return console.log(JSON.stringify({ wallet: name, address, network: status.network, synced: !unsure(status), count: account.count ?? 0, mined: account.mined?.count ?? 0, payments: shown.map(p => ({
+      return console.log(JSON.stringify({ wallet: name, address, ...(!checked && { checked }), network: status.network, synced: !unsure(status), count: account.count ?? 0, mined: account.mined?.count ?? 0, payments: shown.map(p => ({
         id: p.id, direction: { key: 'keyChange', self: 'self', out: 'sent', in: 'received' }[kindOf(p)], from: p.from, to: p.to, amount: plain(p.amount), fee: plain(p.fee),
         status: p.height ? 'confirmed' : 'waiting', height: p.height, time: p.time, confirmations: p.confirmations,
       })) }, null, 2));
@@ -1036,9 +1112,11 @@ const commands = {
     });
     behindNote(status);
     console.log(walletPanel('HISTORY', []));
+    if (!checked) console.log(`  ${amber(`The address of this wallet file is ${NOT_CHECKED}.`)}`);
     if (!rows.length) console.log(`  ${dim('No payments yet.')}`);
     else console.log(rows.join('\n'));
-    const more = account.count > shown.length ? `  ${dim(`${shown.length} of ${account.count.toLocaleString('en-GB')} payments.${list.length > shown.length ? ' --all shows every one the node lists.' : ''}`)}` : '';
+    const every = account.count + list.filter(p => !p.height).length; // `count` is only the ones in a block (1.2.7: a waiting one hid this line)
+    const more = every > shown.length ? `  ${dim(`${shown.length} of ${every.toLocaleString('en-GB')} payments.${list.length > shown.length ? ' --all shows every one the node lists.' : ''}`)}` : '';
     if (more) console.log(more);
     if (rows.length) console.log(`  ${dim('The last column starts each payment’s id. See one in full:')} ${nextTx(shown[0].id)}`);
     if (account.mined?.count) console.log(`  ${dim('Mined')} ${account.mined.count.toLocaleString('en-GB')} block${account.mined.count === 1 ? '' : 's'}${dim(', not listed here.')}`);
@@ -1056,6 +1134,7 @@ const commands = {
       ...(options.file === undefined ? [['Name', bold(name)]] : []),
       ['Address', bold(address)],
       ['Saved in', resolve(file)],
+      ['Account', 'I, the first of these words. More accounts, if you made any, open in the web wallet'],
       ['Keys', 'every key generation comes from the same words'],
     ])));
   },
@@ -1063,20 +1142,21 @@ const commands = {
   async 'export-backup'() {
     const { name, file, wallet } = current();
     if (options.words) {
+      if (words[0] !== undefined) throw new Error(`export-backup --words only shows the 24 words, it writes no file. For a locked copy in a file, leave out --words: ${nextOf('export-backup <file>')}`);
       if (options.json) throw new Error('export-backup --words shows the words for you to write down, so it has no --json.');
       if (!isVault(wallet)) throw new Error('This wallet file is from before 24-word backups, so it has no words. Make a new wallet and send your N to it.');
       // The words shown must be this address's own: a file made to look like someone else's wallet is refused.
       const secret = checkOwn(wallet, await openVault(wallet, await passwordFor(name)));
-      markChecked(file);
+      markChecked(bytesOf(wallet));
       if (secret.kind !== 'phrase') throw new Error('This wallet file only holds its keys, not 24 words.');
       try { await showWords(entropyToPhrase(secret.entropy)); } finally { secret.entropy.fill(0); }
       return;
     }
     // Checks the password first, so you know the copy opens.
-    await openWallet(file, 0, await passwordFor(name));
+    wipeKeys(await openWallet(file, 0, await passwordFor(name), wallet)); // only the password is checked here (1.2.8)
     const target = words[0] ?? `nostra-wallet-${options.file === undefined && name !== MAIN ? `${name}-` : ''}backup-${new Date().toISOString().slice(0, 10)}.json`;
     try {
-      writeFileSync(target, readFileSync(file), { flag: 'wx', mode: 0o600 });
+      writeFileSync(target, bytesOf(wallet), { flag: 'wx', mode: 0o600 });
     } catch (error) {
       throw error.code === 'EEXIST' ? new Error(`${target} already exists. Choose another name: ${nextOf('export-backup <file>')}`)
         : ['ENOENT', 'ENOTDIR'].includes(error.code) ? new Error(`There is no folder ${dirname(resolve(target))}. Make it first, or choose another place.`)
@@ -1089,6 +1169,7 @@ const commands = {
       ['Opens in', isVault(wallet) ? 'this wallet, or the Nostra wallet app (Restore, then Wallet file)' : 'this wallet'],
     ]));
     console.log(`  ${dim('Keep it on a USB stick or another computer. It is no use to anyone without the password.')}`);
+    console.log(`  ${dim('The list of payments you sent lately is not in it: after opening the copy, look at your last payments before you pay the same again.')}`);
   },
 
   // New keys for the same address. Both current keys sign the change, and the old keys stop working once it's in a block.
@@ -1100,6 +1181,9 @@ const commands = {
     const { generation } = account;
     const keyProblem = keyListProblem(wallet, network, generation, true);
     if (keyProblem) throw new Error(keyProblem);
+    // What the node would refuse, in its words, before the password is asked, anything is signed or new keys are saved (1.2.7).
+    if (outgoing(account, wallet.address).length) throw new Error('Payments from this account are still waiting. Change keys after the next block.');
+    if (fee > BigInt(account.spendable)) throw new Error("This account doesn't have enough coins it can spend.");
     if (!options.yes && tty && !options.json) {
       console.log(walletPanel('CHANGE KEYS', [
         ['Wallet', `${bold(name)}  ${dim(short(wallet.address))}`],
@@ -1112,28 +1196,31 @@ const commands = {
     }
     const password = await passwordFor(name);
     await proveCounter(prepared, password);
-    let keys, next;
-    if (isVault(wallet)) {
-      const secret = checkOwn(wallet, await openVault(wallet, password));
-      if (secret.kind !== 'phrase') throw new Error('This wallet file only has its first keys. Open it in the wallet app to change keys.');
-      // The next keys come from the same 24 words, so nothing new needs saving.
-      [keys, next] = [keysFor(secret.entropy, generation), keysFor(secret.entropy, generation + 1)];
-      secret.entropy.fill(0);
-    } else {
-      keys = await openWallet(file, generation, password);
-      next = createKeys();
-      // Saved before sending, so the new keys can't be lost. Keys from a change that never got in are replaced.
-      saveWallet(file, { ...wallet, later: [...(wallet.later ?? []).slice(0, generation), JSON.parse(await exportBackup(next, password))] });
-      markChecked(file); // opened and checked just above; its bytes changed
-    }
-    const from = account.keysStored ? wallet.address : undefined;
-    const change = signKeyChange(keys, { next, generation, fee, nonce: BigInt(account.nextNonce), from, expires }, network);
+    let keys, next, change;
+    try {
+      if (isVault(wallet)) {
+        const secret = checkOwn(wallet, await openVault(wallet, password));
+        if (secret.kind !== 'phrase') throw new Error('This wallet file only has its first keys. Open it in the wallet app to change keys.');
+        // The next keys come from the same 24 words, so nothing new needs saving.
+        [keys, next] = [keysFor(secret.entropy, generation), keysFor(secret.entropy, generation + 1)];
+        secret.entropy.fill(0);
+      } else {
+        keys = await openWallet(file, generation, password, wallet);
+        next = createKeys();
+        // Saved before sending, so the new keys can't be lost. Keys from a change that never got in are replaced.
+        const saved = saveWallet(file, { ...wallet, later: [...(wallet.later ?? []).slice(0, generation), JSON.parse(await exportBackup(next, password))] });
+        markChecked(saved); // opened and checked just above; its bytes changed
+      }
+      const from = account.keysStored ? wallet.address : undefined;
+      change = signKeyChange(keys, { next, generation, fee, nonce: BigInt(account.nextNonce), from, expires }, network);
+    } finally { wipeKeys(keys); wipeKeys(next); } // the new ones are made again, or read from the file, when they are needed (1.2.7)
     const own = decodePayment(change, network).id;
     const { id } = await api('keys', { change: toHex(change) }).catch(error => {
       if (error.retried && /already sent/i.test(error.message)) return { id: own }; // the first of two tries arrived, and only its answer was lost
       if (error.maybe || error.retried) throw Object.assign(new Error(`The node didn't answer, so the key change may have been sent. Look before you do it again: ${nextOf('history')}. Your ${UNIT} and your address stay the same either way.`), { id: own });
       throw error;
     });
+    if (id !== own) throw Object.assign(new Error(`The node's answer wasn't about this key change. It may have been sent: look before you do it again, with ${nextOf('history')}. Your ${UNIT} and your address stay the same either way.`), { id: own });
     if (options.json) return answer({ id, wallet: name, address: wallet.address, keyGeneration: generation + 1, status: 'waiting' });
     console.log(`  ${green('✓')} Sent a key change: generation ${generation} to ${generation + 1}. Your address stays ${wallet.address}.`);
     console.log(`  ${dim('Once it’s in a block, the old keys stop working.')}\n  ${dim('Key change')} ${id}`);

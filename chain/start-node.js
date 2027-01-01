@@ -11,12 +11,13 @@ import { startNode } from './node.js';
 import { QUICK, SEASON } from './nodes.js';
 import { readPeer } from './peers.js';
 import { readProxy } from './socks.js';
-import { randomxProblem } from './randomx.js';
+import { randomxProblem, randomxProblemApart } from './randomx.js';
 import { leaveScreen, splash, startScreen, wantsScreen } from './screen.js';
 import { DEFAULT_NETWORK, maxBlockSizeOf, NETWORKS } from './rules.js';
-import { askLine, openWallet, readWallet } from './wallet-file.js';
+import { askLine, bytesOf, isChecked, openWallet, readWallet } from './wallet-file.js';
+import { MAIN, walletStore } from './wallet-store.js';
 import { guide, help, addressFrom, banner, noMiningHint, statusLine } from './cli.js';
-import { networkOf, NODE_OPTIONS, readOptions, settle, typedNetwork } from './options.js';
+import { networkOf, NODE_OPTIONS, printed, readOptions, settle, typedNetwork } from './options.js';
 import { readFileSync } from 'node:fs';
 
 const VERSION = JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8')).version;
@@ -60,13 +61,21 @@ const ask = async question => {
 // No --mine in a terminal: offer to mine to the wallet, or to make one first.
 async function offerWallet(network) {
   if (values.mine || values.faucet || process.env.NOSTRA_NO_OFFER) return;
-  const file = resolve(process.env.NOSTRA_WALLET ?? 'wallet.json');
+  // The default wallet, as in every wallet command (1.2.7: it was always the main one, also after `nostra wallet use savings`).
+  const store = walletStore({ mainFile: process.env.NOSTRA_WALLET ?? 'wallet.json', folder: process.env.NOSTRA_WALLETS || undefined });
   const terminal = process.stdin.isTTY && process.stdout.isTTY;
+  let name;
+  try { name = store.default(); } catch (error) { // the chosen one isn't there: no other one in its place
+    if (process.env.NOSTRA_COMMAND === 'mine' && terminal) throw error;
+    return say(`Not mining. ${error.message}`);
+  }
+  const file = resolve(store.fileOf(name));
   if (!terminal && process.env.NOSTRA_COMMAND === 'mine') say(noMiningHint(existsSync(file)));
   if (!terminal || values.network === 'local') return;
   if (existsSync(file)) {
-    const { address } = readWallet(file);
-    if (await ask(`Mine to your wallet ${address.slice(0, 10)}…${address.slice(-4)}? [Y/n] `)) values.mine = address;
+    const wallet = readWallet(file), { address } = wallet;
+    if (!isChecked(bytesOf(wallet))) console.log(`This wallet file's address isn't checked with its password yet. To check it: ${printed(`${process.env.NOSTRA_LAUNCHER ? 'nostra wallet' : 'node wallet.js'} receive`, { wallet: name === MAIN && store.names().length < 2 ? undefined : name })}`);
+    if (await ask(`Mine to your wallet${store.names().length > 1 ? ` “${name}”,` : ''} ${address.slice(0, 10)}…${address.slice(-4)}? [Y/n] `)) values.mine = address;
     return;
   }
   console.log(guide(NETWORKS[values.network]) + '\n');
@@ -93,13 +102,20 @@ let folder = null;
 try {
   const network = networkOf(values.network);
   // A system this release has no RandomX addon for follows the chain only until the switch (1.2.4).
-  const rxProblem = network.randomx ? randomxProblem({ hash: Boolean(values.mine) }) : null; // a miner also checks the test vector
+  const at = network.randomx?.from.toLocaleString('en-GB');
+  const noMining = problem => new Error(`${problem}\nFrom block ${at} blocks are mined with RandomX, so mining doesn't start on this system. A node without mining follows the chain until block ${at}.`);
+  const asked = Boolean(values.mine);
+  const rxProblem = network.randomx ? (asked ? randomxProblem({ hash: true }) : randomxProblemApart()) : null; // both check the test vector (a plain node since 1.2.7)
   if (rxProblem) {
-    const at = network.randomx.from.toLocaleString('en-GB');
-    if (values.mine) throw new Error(`${rxProblem}\nFrom block ${at} blocks are mined with RandomX, so mining doesn't start on this system. A node without mining follows the chain until block ${at}.`);
-    console.error(`Warning: ${rxProblem}\nThis node follows the chain only until block ${at}, where RandomX starts.`);
+    if (asked) throw noMining(rxProblem);
+    console.error(`Warning: ${rxProblem}\nUnless that changes, this node can't follow the chain from block ${at} on, where RandomX starts.`);
   }
-  await offerWallet(values.network);
+  // No offer to mine where mining can't work, and one that was accepted gets the miner's check too (1.2.7).
+  if (!rxProblem) await offerWallet(values.network);
+  if (!asked && values.mine && network.randomx) {
+    const problem = randomxProblem({ hash: true });
+    if (problem) throw noMining(problem);
+  }
   const countFrom = values['count-from'] === undefined ? 0 : Date.parse(values['count-from']);
   const proxy = values.proxy === undefined ? null : readProxy(values.proxy);
   // The network's own seed nodes, when no --peer is given. In Veil mode (--proxy, from 1.2.2) its onion seeds: through Tor only
@@ -132,6 +148,20 @@ try {
     light: values.light,
     fill,
   });
+  // From here on the node is stopped in order, also while its screen is only starting (1.2.7: that left the terminal on that screen).
+  let stopping = false, starting = null;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    await starting?.catch(() => {});
+    screen?.close();
+    screen = null;
+    showScreen = false;
+    await node.close();
+    say(`Stopped. The chain is saved in ${folder}.`);
+    process.exit(0);
+  };
+  process.once('SIGINT', stop).on('SIGTERM', stop); // TERM can come twice, from systemd and from the launcher: the second must not end it halfway (1.2.7)
   if (!showScreen) console.log(banner({ network, version: VERSION, address: values.mine, reward: values.reward, threads, port, api, folder, public: values.public }));
   log(`Running on ${network.name} at block ${node.chain.tip.height}. API on port ${api}.`);
   if (proxy) log(`Veil mode on: this node reaches other nodes only through ${proxy.host}:${proxy.port}. They do not see your home address. Your reward address and the blocks you mine stay public.`);
@@ -144,7 +174,7 @@ try {
   if (countFrom) log(`Time before ${values['count-from']} doesn't count.`);
   log(values.mine ? `Mining with ${threads} thread${threads === 1 ? '' : 's'}. Press Ctrl+C to stop.` : 'Press Ctrl+C to stop.');
   if (showScreen) {
-    screen = await startScreen({ port: api, builtIn: true });
+    screen = await (starting = startScreen({ port: api, builtIn: true }));
     early.splice(0).forEach(message => screen.nodeSays(message));
   }
   if (!showScreen) {
@@ -168,19 +198,6 @@ try {
     const who = peers.length > 1 ? `None of the ${peers.length} nodes this node dials answers yet` : `${peers[0]} doesn't answer yet`;
     log(online ? `${who}. The node keeps trying.` : `Can't find ${host}. Is this computer online? The node keeps trying.`);
   }, 20_000).unref();
-
-  let stopping = false;
-  const stop = async () => {
-    if (stopping) return;
-    stopping = true;
-    screen?.close();
-    screen = null;
-    showScreen = false;
-    await node.close();
-    say(`Stopped. The chain is saved in ${folder}.`);
-    process.exit(0);
-  };
-  process.once('SIGINT', stop).once('SIGTERM', stop);
 } catch (error) {
   if (showScreen) leaveScreen();
   console.error(friendly(error));

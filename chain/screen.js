@@ -5,7 +5,7 @@
 // Colour follows the terminal: full colour where it says so, 256 colours otherwise, none with NO_COLOR.
 import { syncLeft } from './cli.js';
 import { oddsOf, oddsWords, worthWords } from './odds.js';
-import { amber, ascii, blue, bold, colours, cut, dim, gold, green, light, lilac, pad, parseClean, plainGlyphs, red, tag, visible, width } from './style.js';
+import { amber, ascii, blue, bold, colours, cut, dim, gold, green, light, lilac, pad, plainGlyphs, readClean, red, tag, visible, width } from './style.js';
 
 const COIN = 100_000_000n;
 const out = process.stdout;
@@ -54,9 +54,13 @@ const WORD = [0, 1, 2].map(row => [...'NOSTRA'].map(letter => LETTERS[letter][ro
 // Shown by start.js straight away, while the node opens its saved chain, before the live screen can start.
 export function splash(text) {
   const lines = MARK.map((row, i) => `  ${lilac(row)}${i >= 1 && i <= 3 ? `   ${bold(WORD[i - 1])}` : ''}`);
-  out.write(`\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H${lines.join('\n')}\n\n  ${light('⠿')} ${text}\n`);
+  // On the normal screen, with its cursor (1.2.7). The chain is opened in one go, so this program can't answer a Ctrl+C meanwhile: the
+  // system ends it at once, and nobody would put the terminal back.
+  out.write(`\n${lines.join('\n')}\n\n  ${light('⠿')} ${text}\n`);
 }
-export const leaveScreen = () => out.write('\x1b[?25h\x1b[?1049l');
+let entered = false; // on a screen of its own
+const enterScreen = () => { entered = true; out.write('\x1b[?1049h\x1b[?25l\x1b[2J'); }; // no cursor
+export const leaveScreen = () => { if (entered) out.write('\x1b[?25h\x1b[?1049l'); entered = false; }; // cursor back, normal screen back
 
 // --- Words for numbers -------------------------------------------------------------------------------------------------
 const coins = units => {
@@ -68,12 +72,12 @@ const rate = perSecond => {
   if (!perSecond) return '0 H/s';
   const units = ['H/s', 'kH/s', 'MH/s', 'GH/s'];
   let value = perSecond, unit = 0;
-  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+  while (Math.round(value) >= 1000 && unit < units.length - 1) { value /= 1000; unit++; } // by the rounded number: never "1000 H/s"
+  return `${value < 9.95 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 };
 const big = text => {
   const value = Number(text);
-  return value >= 1e9 ? `${(value / 1e9).toFixed(2)} G` : value >= 1e6 ? `${(value / 1e6).toFixed(2)} M` : value >= 1e3 ? `${(value / 1e3).toFixed(2)} k` : String(value);
+  return value >= 999.995e6 ? `${(value / 1e9).toFixed(2)} G` : value >= 999.995e3 ? `${(value / 1e6).toFixed(2)} M` : value >= 1e3 ? `${(value / 1e3).toFixed(2)} k` : String(value);
 };
 const span = seconds => {
   seconds = Math.max(0, Math.round(seconds));
@@ -87,7 +91,7 @@ const stamp = (ms = Date.now()) => {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 };
 const short = address => (address ? `${address.slice(0, 6)}…${address.slice(-4)}` : '');
-const bytes = size => (size >= 1_000_000 ? `${(size / 1e6).toFixed(2)} MB` : size >= 1000 ? `${(size / 1000).toFixed(1)} KB` : `${size} B`);
+const bytes = size => (size >= 999_950 ? `${(size / 1e6).toFixed(2)} MB` : size >= 1000 ? `${(size / 1000).toFixed(1)} KB` : `${size} B`);
 const thousands = n => Number(n).toLocaleString('en-GB');
 const BARS = '▁▂▃▄▅▆▇█';
 const sparkline = values => {
@@ -104,7 +108,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   const get = async path => {
     const response = await fetch(BASE + path, { signal: AbortSignal.timeout(4000) });
     if (!response.ok) throw new Error(`${path}: ${response.status}`);
-    return parseClean(await response.text()); // no control characters from the node (1.2.4)
+    return readClean(response); // no control characters from the node (1.2.4)
   };
   const state = { status: null, network: null, stats: null, blocks: [], account: null, error: null, log: [], arrived: 0, slide: 0, connected: null, rates: [] };
   const MAX_LOG = 300;
@@ -112,6 +116,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   // A node from before version 0.2.0-rc.2 doesn't say whether it mines; then --address stands in for it.
   const minerOf = s => s?.mining ?? (s && s.mining === undefined && address ? { address, old: true } : null);
   const mine = () => minerOf(state.status)?.address;
+  const loads = s => s.loading && s.peers > 0; // with no other node, that is what it waits for first
   const settling = s => s && (s.uptime ?? QUIET) < QUIET; // the node has only just started
 
   // The log: blocks and events, newest last. Piped, each one is printed as it comes.
@@ -132,11 +137,17 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     return { kind, text, narrow: short_, ms: block.time * 1000, height: block.height };
   }
 
+  let polling = false, seenTip = null; // the newest block whose neighbours are on the screen
   async function poll() {
+    if (polling) return; // the last question is still open: an older answer must not come after a newer one (1.2.7)
+    polling = true;
+    let answered = false; // whether it gave its status: if only another part fails, the status shown is a fresh one
     try {
       const status = await get('status');
       const before = state.status;
+      if (typeof status?.network !== 'string' || !Number.isSafeInteger(status.height)) throw new Error(`What answers at ${host}:${port} isn't a Nostra node.${builtIn ? '' : ' (--api picks another port)'}`);
       state.status = status;
+      answered = true;
       if (state.connected === false) note('good', green('● Node answers again'));
       state.connected = true;
       state.error = null;
@@ -146,18 +157,20 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
       if (before) {
         if (status.peers > before.peers) note('good', green(`▲ Peer joined  (${status.peers} connected)`));
         if (status.peers < before.peers) note('warn', amber(`▼ Peer left  (${status.peers} connected)`));
-        const paused = s => s.miningPaused && !s.loading && !settling(s) && Boolean(minerOf(s)); // a node that doesn't mine has nothing to pause
+        const paused = s => s.miningPaused && !loads(s) && !settling(s) && Boolean(minerOf(s)); // a node that doesn't mine has nothing to pause
         if (paused(status) && !paused(before)) note('warn', amber('❚❚ Mining paused: no other node to talk to'));
         if (!status.miningPaused && paused(before)) note('good', green('▶ Mining again'));
-        if (!status.loading && before.loading && minerOf(status)) note('good', green('▶ The chain is complete: mining'));
+        if (!status.loading && loads(before) && minerOf(status)) note('good', green('▶ The chain is complete: mining'));
         if (status.synced === true && before.synced === false) note('good', green('✓ Caught up with the network'));
         if (status.synced === false && before.synced === true) note('warn', amber('… Catching up: no other node for a while'));
       }
-      if (!before || status.tip !== before.tip) {
+      if (!before || status.tip !== seenTip) { // what was shown last, not what was asked last: one failed answer left the blocks old (1.2.7)
         const blocks = status.height ? await get('blocks?limit=40') : [];
         const known = new Set(state.blocks.map(block => block.id));
         const lastHeight = state.blocks[0]?.height ?? 0;
-        if (before && blocks.length && lastHeight && !known.has(blocks.find(block => block.height === lastHeight)?.id)) {
+        // Another block at that height, or a chain that ends below it. Just over 40 new blocks since the last look is no switch (1.2.7).
+        const there = blocks.find(block => block.height === lastHeight);
+        if (before && blocks.length && lastHeight && (there ? !known.has(there.id) : blocks[0].height < lastHeight)) {
           note('event', light(`⇄ Switched to the network's heavier chain at block ${thousands(blocks[0].height)}`));
         }
         const fresh = (before ? blocks.filter(block => !known.has(block.id)) : blocks.slice(0, 30)).reverse();
@@ -178,12 +191,16 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
         state.stats = await get('stats');
         const who = mine();
         state.account = who && !status.mining?.earned ? await get(`accounts/${who}`).catch(() => null) : null;
+        seenTip = status.tip;
       }
     } catch (error) {
       const lost = error.name === 'TypeError' || error.name === 'TimeoutError'; // a TypeError is any broken connection
       state.error = lost ? `No node answers at ${host}:${port}. Is it running?${builtIn ? '' : ' (--api picks another port)'}` : error.message;
       if (state.connected) note('bad', red(`✕ ${state.error}`));
       state.connected = false;
+    } finally {
+      state.gone = !answered;
+      polling = false;
     }
   }
 
@@ -250,7 +267,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   // What the node is doing, in words: the colour only repeats it.
   function nodeState(s) {
     if (!s.peers) return amber(settling(s) ? '… finding peers' : '… no other node yet');
-    if (s.loading) return amber(`… loading the chain${syncShare(s) === null ? '' : ` ${(syncShare(s) * 100).toFixed(1)}%`}`);
+    if (loads(s)) return amber(`… loading the chain${syncShare(s) === null ? '' : ` ${(syncShare(s) * 100).toFixed(1)}%`}`);
     if (s.synced === false) return amber('… catching up');
     return green('● synced');
   }
@@ -267,7 +284,8 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     const r = s.relayed;
     const links = s.links?.protected ? dim(`  (${s.links.protected} protected)`) : '';
     const reach = s.veil ? light('Veil mode (through Tor)') : s.public ? green('public, open to others') : dim('outgoing only');
-    return [section('NODE', blue, size, nodeState(s)), ...grid([
+    return [section('NODE', blue, size, state.gone ? red('✕ no answer, old numbers') : nodeState(s)), // (1.2.7: it stayed at "synced")
+       ...grid([
       ['Height', bold(thousands(s.height))],
       ['Peers', s.peers ? `${bold(String(s.peers))}${links}` : amber('0')],
       ['Last block', state.blocks[0] ? `${span(Date.now() / 1000 - state.blocks[0].time)} ago` : dim('none yet')],
@@ -288,7 +306,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     const unlock = m.nextUnlock;
     const known = !m.old;
     // Syncing from peers, or loading the chain before it mines: blocks mined on an old tip are soon dropped, so no count yet.
-    const syncing = s.synced === false && s.peers > 0 && (!s.miningPaused || s.loading);
+    const syncing = s.synced === false && s.peers > 0 && (!s.miningPaused || loads(s));
     // How it mines, once that isn't scrypt any more: 'RandomX, fast' (the 2 GB dataset) or 'RandomX, light'.
     const way = m.mode && m.mode !== 'scrypt' ? ` · ${m.mode}` : '';
     const threads = m.threads ? dim(`${m.threads} thread${m.threads === 1 ? '' : 's'}${way}`) : '';
@@ -323,7 +341,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     const bar = Math.max(10, Math.min(40, size - 52));
     const filled = Math.floor(share * bar);
     // A miner that waits for the chain says so; a node that only catches up a few blocks is just syncing.
-    const loading = s.loading && minerOf(s);
+    const loading = loads(s) && minerOf(s);
     const line = `  ${light(SPIN[frame % SPIN.length])} ${bold(loading ? 'Loading the chain' : 'Syncing')}  ${lilac('█'.repeat(filled))}${dim('░'.repeat(bar - filled))}  ${bold(`${(share * 100).toFixed(1)}%`)}  ${dim(syncLeft(s) ?? `block ${thousands(s.height)}`)}`;
     const after = dim('  ·  mining starts when it is complete');
     return loading && width(line) + width(after) <= size ? line + after : line;
@@ -331,11 +349,12 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
 
   function miningLine(size) {
     const s = state.status;
+    if (state.gone) return `  ${red('✕')} ${bold(state.error)}`;
     const syncing = syncLine(size);
     if (syncing) return syncing;
     const m = minerOf(s);
     if (!m) return `  ${lilac(SPIN[frame % SPIN.length])} ${bold('Full node')}  ${dim('checks every block and payment, and passes them on to its peers')}`;
-    if (s.loading) return `  ${amber(SPIN[frame % SPIN.length])} ${bold('Loading the chain')}  ${dim(syncLeft(s) ?? 'mining starts when it is complete')}`;
+    if (loads(s)) return `  ${amber(SPIN[frame % SPIN.length])} ${bold('Loading the chain')}  ${dim(syncLeft(s) ?? 'mining starts when it is complete')}`;
     if (s.miningPaused && settling(s)) return `  ${amber(SPIN[frame % SPIN.length])} ${bold('Finding peers')}  ${dim('mining starts as soon as another node connects')}`;
     if (s.miningPaused) return `  ${amber('❚❚')} ${bold('Mining paused')}  ${dim('no other node to talk to; it starts again by itself')}`;
     const since = state.blocks[0] ? Math.max(0, Date.now() / 1000 - state.blocks[0].time) : 0;
@@ -358,7 +377,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     blocks.forEach((block, index) => {
       const kind = whose(block);
       kinds.push(kind);
-      const inner = [`#${block.height}`, kind === 'node' ? '★ this node' : kind === 'same' ? 'same address' : short(block.miner), `${block.payments} pay ${block.size >= 10_000 && block.size < 1_000_000 ? `${Math.round(block.size / 1000)} KB` : bytes(block.size)}`]; // whole KB, so it fits the box
+      const inner = [`#${block.height}`, kind === 'node' ? '★ this node' : kind === 'same' ? 'same address' : short(block.miner), `${block.payments} pay ${block.size >= 10_000 && block.size < 999_500 ? `${Math.round(block.size / 1000)} KB` : bytes(block.size)}`]; // whole KB, so it fits the box
       rows[0] += ' ┌─────────────┐';
       for (let r = 0; r < 3; r++) rows[r + 1] += (r === 1 && index ? '─' : ' ') + '│' + ` ${inner[r]}`.slice(0, 13).padEnd(13) + '│';
       rows[4] += ' └─────────────┘';
@@ -426,7 +445,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
   // --- Start and stop --------------------------------------------------------------------------------------------------
   if (frameWidth) {
     await poll();
-    return { text: draw(frameWidth, frameRows || 46) };
+    return { text: draw(frameWidth, frameRows || 46), failed: !state.status };
   }
   const timers = [];
   let closed = false;
@@ -434,7 +453,7 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     if (closed) return;
     closed = true;
     timers.forEach(clearInterval);
-    if (live) out.write('\x1b[?25h\x1b[?1049l'); // cursor back, normal screen back
+    if (live) leaveScreen();
   };
   // What the node itself says (built in): shown in the log, apart from what the screen already shows.
   const nodeSays = message => {
@@ -443,8 +462,11 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     note('node', dim(`· ${message}`));
   };
   if (live) {
-    out.write('\x1b[?1049h\x1b[?25l\x1b[2J'); // own screen, no cursor
     process.once('exit', close);
+    // Ctrl+C before the first answer of the node: whoever started this screen can't close it yet (1.2.7). Built in, start-node.js does.
+    const early = () => process.exit(0);
+    if (!builtIn) process.once('SIGINT', early).once('SIGTERM', early);
+    enterScreen();
     out.on('resize', () => {
       if (closed) return;
       out.write('\x1b[2J');
@@ -453,13 +475,14 @@ export async function startScreen({ host = '127.0.0.1', port = 4310, address, pl
     });
     await poll();
     draw();
+    process.off('SIGINT', early).off('SIGTERM', early);
     timers.push(setInterval(poll, 1000), setInterval(draw, 120));
   } else {
     await poll();
     if (state.error) console.error(state.error);
     else {
       const s = state.status;
-      console.log(`${stamp()}  ${s.network}  block ${s.height}  peers ${s.peers}  ${s.loading ? `loading the chain${syncLeft(s) ? `: ${syncLeft(s)}` : ''}` : s.miningPaused || !s.peers ? (settling(s) ? 'finding peers' : minerOf(s) ? 'mining paused: no peers' : 'no peers') : s.synced === false ? 'catching up' : 'synced'}`);
+      console.log(`${stamp()}  ${s.network}  block ${s.height}  peers ${s.peers}  ${loads(s) ? `loading the chain${syncLeft(s) ? `: ${syncLeft(s)}` : ''}` : s.miningPaused || !s.peers ? (settling(s) ? 'finding peers' : minerOf(s) ? 'mining paused: no peers' : 'no peers') : s.synced === false ? 'catching up' : 'synced'}`);
       for (const entry of state.log.slice(-5)) console.log(plainGlyphs(`${stamp(entry.ms)}  ${visible(entry.text)}`));
     }
     timers.push(setInterval(poll, 2000));

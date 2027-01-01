@@ -8,6 +8,7 @@
 // A node that is new, or behind a wrong name server, trusts no chain below the newest checkpoint's work. So each
 // release carries a checkpoint that is at most two weeks of blocks old.
 import { parseArgs } from 'node:util';
+import { readClean } from './style.js';
 import { DEFAULT_NETWORK, NETWORKS } from './rules.js';
 
 export const NEWEST_WITHIN = 14 * 24 * 60 * 60; // seconds of blocks a release's newest checkpoint may be behind
@@ -23,6 +24,7 @@ export async function propose({ url, second, back = 100, height, get = read }) {
   if (height === undefined && at < 1) throw new Error(`The chain is too short for that: the lower tip is block ${lower}. Name a height with --height, or use a smaller --back.`);
   if (!(at > 0) || at > lower - 30) throw new Error(`Block ${at} is not at least 30 blocks under both tips (${a.height} and ${b.height}).`);
   const [one, two] = await Promise.all([get(`${url}/blocks/${at}`), get(`${second}/blocks/${at}`)]);
+  if (![one, two].every(block => /^[0-9a-f]{64}$/.test(block?.id))) throw new Error(`A node didn't give a block id at height ${at}.`);
   if (one.id !== two.id) throw new Error(`The two nodes have different blocks at height ${at}. Do not make a checkpoint: find out why first.`);
   if (!one.work || one.work !== two.work) throw new Error("The nodes don't give the chain's work at that block. Both need a version that has it.");
   return { network: a.network, height: at, id: one.id, work: one.work, tips: [a.height, b.height] };
@@ -55,7 +57,7 @@ export async function checkRelease({ url, network, within = NEWEST_WITHIN, get =
 async function read(address) {
   const response = await fetch(address, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`${address} answered ${response.status}.`);
-  return response.json();
+  return readClean(response); // no control characters from a node into the lines this prints (1.2.7)
 }
 
 if (import.meta.filename === process.argv[1]) {

@@ -65,8 +65,8 @@ const span = seconds => {
 const rate = perSecond => {
   const units = ['H/s', 'kH/s', 'MH/s', 'GH/s'];
   let value = perSecond ?? 0, unit = 0;
-  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; }
-  return `${value < 10 && unit ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+  while (Math.round(value) >= 1000 && unit < units.length - 1) { value /= 1000; unit++; } // by the rounded number: never "1000 H/s"
+  return `${value < 9.95 && unit ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 };
 
 // Testnet N from base units (a string or number of 1/100,000,000 N), with at most 2 decimals: 10, 0.25, 1,250.5.
@@ -96,7 +96,8 @@ export const statusLine = (status, now = new Date()) => {
   const m = status.mining;
   const work = status.sync && BigInt(status.sync.best || 0) > 0n ? Number((BigInt(status.sync.work) * 1000n) / BigInt(status.sync.best)) / 10 : null;
   const left = syncLeft(status);
-  const state = m && status.miningPaused && status.loading ? (left ? `loading the chain: ${left}` : `loading the chain${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`)
+  const state = m && status.miningPaused && status.loading && status.peers ? // with no other node, that is what it waits for
+     (left ? `loading the chain: ${left}` : `loading the chain${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`)
     : m && status.miningPaused ? 'mining paused, no peers'
     : !status.peers ? 'no peers yet'
     : status.synced === false ? (left ? `syncing: ${left}` : `syncing${work !== null && work < 100 ? ` ${work < 10 ? work.toFixed(1) : Math.floor(work)}%` : ''}`)

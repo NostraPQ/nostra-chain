@@ -6,8 +6,11 @@ import { highestBelievable } from './rules.js';
 // instead of the network's start: 1.25 times the planned speed since then, plus a day of blocks. Counted from the start, the
 // slack grew without end (3 to 4 days on mainnet in December, half a year after a year). Each release with a newer
 // checkpoint moves the anchor. Both chains ran at 0.96 to 0.99 times the planned speed since theirs (20 Dec 2026).
+// 1.2.8: mainnet's anchor moves from block 5,820 to the new checkpoint 25,640 (mined 1 Jan 2027, 08:47:31 UTC; read from
+// explorer.nostra.sh/api/blocks/25640 and from a saved copy of the chain). Between the two, mainnet ran at 0.996 times the
+// planned speed (19,820 blocks in 19,908 minutes).
 export const ANCHORS = {
-  'nostra-mainnet-1': { height: 5820, id: '8e001ce2fc0b3731846484eb56a4cfaeaa89aa85d713dc1409fb6987130ce292', time: 1797598753 },
+  'nostra-mainnet-1': { height: 25640, id: 'ac93b78c772fbbe475b884c06cbd1fa9a273b474f8da7d3f7d4d5455bacad28f', time: 1798793251 },
   'nostra-testnet-1': { height: 3350, id: '53320e4a8e2cab8d00beb46efc2071d8414e2b49c1edd3b339013b9051720723', time: 1796743916 },
 };
 export const ANCHOR_SPEED = 1.25;

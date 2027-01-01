@@ -40,7 +40,7 @@ const [host, port] = (/:/.test(values.api) ? values.api : `127.0.0.1:${values.ap
 const screen = await startScreen({ host, port, address: values.address, plain: values.plain, frame: Number(values.frame) || 0, rows: Number(values.rows) || 0 });
 if (screen.text) {
   console.log(screen.text);
-  process.exit(0);
+  process.exit(screen.failed ? 1 : 0); // no node answered (1.2.7: it ended as if all was well)
 }
 const stop = () => {
   screen.close();

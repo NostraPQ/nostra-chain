@@ -12,7 +12,7 @@
 // seeds: a node that knows other nodes keeps finding the network when the seeds or their names are gone. A node only
 // passes on an address it has itself dialled and found a node of this blockchain at.
 import { randomBytes, randomInt } from 'node:crypto';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, isIP, isIPv4 } from 'node:net';
 import { socksConnect } from './socks.js';
 import { setImmediate as breathe } from 'node:timers/promises';
@@ -178,8 +178,9 @@ export function decodeNodes(body) {
   return nodes;
 }
 // An address that only means something on one computer or one local network. It is only taken from, and only
-// passed on to, a node that is itself on such an address.
-export const isLocal = host => /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(host) || !isIPv4(host);
+// passed on to, a node that is itself on such an address. 100.64.0.0 to 100.127.255.255 is what internet providers and private networks
+// hand out behind one shared address (1.2.7).
+export const isLocal = host => /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)/.test(host) || !isIPv4(host);
 
 export const encodeMessage = (type, body = new Uint8Array(0)) => concat([type], fromNumber(body.length, 4), body);
 
@@ -196,7 +197,7 @@ async function* readMessages(socket, limits = LIMITS) {
         filled += count;
         if (filled < head.length) continue;
         const length = head.readUInt32BE(1);
-        if (!(length <= (typeof limits === 'function' ? limits(head[0]) : limits[head[0]]))) throw cheat('A message was too big or had an unknown type.');
+        if (!(length <= (typeof limits === 'function' ? limits(head[0], length) : limits[head[0]]))) throw cheat('A message was too big or had an unknown type.');
         body = Buffer.alloc(length);
         filled = 0;
       }
@@ -255,6 +256,8 @@ export class Peers {
     this.relayed = { in: 0, out: 0 }; // blocks downloaded from peers, and blocks sent to peers that asked, since the start
     this.checked = new Map(); // id -> a header checked while catching up, until its block is here (MAX_CHECKED)
     this.dials = new Set(peers);
+    this.toldHomes = new Set(); // homes where one of `dials` answered as a node (1.2.7)
+    this.takenFrom = new Map(); // home -> { since, taken }: addresses taken from it in the last hour (1.2.7)
     // `inner`: what may travel inside a protected link. `limits`: what may arrive on the wire.
     this.inner = { ...LIMITS, [TYPES.block]: maxBlockSizeOf(chain.network), [TYPES.identity]: IDENTITY_SIZE };
     this.limits = { ...LIMITS, [TYPES.block]: maxBlockSizeOf(chain.network) };
@@ -286,7 +289,18 @@ export class Peers {
   // Checked headers carry real work, so a node that only claims more can't switch the relay off.
   get holding() {
     if (this.chain.alone) return true;
-    return this.newestKnown.work > this.chain.tip.work + SLACK * workOf(this.chain.nextTarget(this.chain.tip));
+    return this.mostShown > this.chain.tip.work + SLACK * workOf(this.chain.nextTarget(this.chain.tip));
+  }
+
+  // The most work any node has proved with checked headers. Not `newestKnown`: that goes by height, for the status, and a longer branch
+  // with less work would hide a heavier one (1.2.7).
+  get mostShown() {
+    let most = 0n;
+    for (const peer of this.connections) {
+      const work = peer.ready && !peer.far ? peer.sync?.last?.work ?? 0n : 0n;
+      if (work > most) most = work;
+    }
+    return most;
   }
 
   get newestKnown() {
@@ -303,7 +317,9 @@ export class Peers {
     for (const peer of this.connections) {
       if (!peer.ready || peer.far) continue;
       const shown = peer.sync?.last?.work ?? 0n;
-      const work = (peer.dialled !== undefined || peer.reserved) && peer.work > shown ? peer.work : shown;
+      // A claim alone counts only from a node this one was told to dial, or keeps a place for. One from the address book is
+      // anybody's: what it proves with headers counts, what it only says doesn't (1.2.7).
+      const work = ((peer.dialled !== undefined && !peer.once) || peer.reserved) && peer.work > shown ? peer.work : shown;
       if (work > most) most = work;
     }
     return most;
@@ -372,7 +388,15 @@ export class Peers {
   // only the link's offer or answer, before its identity only that; the full limits once it is ready. Before, a message
   // header alone made the node set aside up to a block's size for a connection that had sent nothing else.
   // A type that has no place yet may still be small (SMALL bytes), so it is refused with the reason, not only its size.
-  limitFor(peer, type) {
+  // On a protected link the first 5 bytes of a message, its type and length, travel in the clear: when they make no sense, anyone on
+  // the way can have changed them, so the connection ends without a ban (1.2.7).
+  limitFor(peer, type, length = 0) {
+    const most = this.mostFor(peer, type);
+    if (peer.link && !(type === TYPES.sealed && length <= most)) peer.harmless = true;
+    return most;
+  }
+
+  mostFor(peer, type) {
     const SMALL = 64;
     if (peer.ready) return this.limits[type];
     if (peer.tail === undefined) return type === TYPES.hello ? 72 : SMALL;
@@ -474,7 +498,8 @@ export class Peers {
     peer.said = concat(fromHex(this.chain.best[0].id), fromNumber(this.chain.tip.work, 32), self);
     this.send(peer, TYPES.hello, peer.said);
     try {
-      for await (const { type, body } of readMessages(socket, kind => this.limitFor(peer, kind))) {
+      for await (const { type, body } of readMessages(socket, (kind, length) => this.limitFor(peer, kind, length))) {
+        if (this.closed) break; // this node is stopping: what had already arrived is not handled any more (1.2.7)
         peer.heard = Date.now();
         // While this node works through a message (checking a batch of headers takes a while on a slow computer), it
         // reads nothing more from that node: the wait is ours, so the node doesn't count as silent meanwhile.
@@ -498,7 +523,12 @@ export class Peers {
     } catch (error) {
       if (error instanceof Refused) {
         const address = socket.remoteAddress ?? '';
-        if (error.cheat && !peer.harmless && (this.banLoopback || !LOOPBACK.test(address))) this.banFor(home(address));
+        // An address from the book that answers with something else before any greeting isn't a node that cheats: anyone may have
+        // named it, with the port of another service (SSH, mail) on an honest node's computer. It counts as a dial that found
+        // no node (`missed`), with no ban. And a try from the book never bans the home of a node this one was told to
+        // dial, or keeps a place for (1.2.7).
+        const unproven = once && (peer.tail === undefined || this.toldHomes.has(home(address)) || this.reserve.has(home(address)));
+        if (error.cheat && !peer.harmless && !unproven && (this.banLoopback || !LOOPBACK.test(address))) this.banFor(home(address));
         this.log(`Disconnected a node: ${error.message}`);
       }
       else if (!error.code) this.log(`Disconnected a node after an unexpected error: ${error.stack}`);
@@ -533,6 +563,30 @@ export class Peers {
   sharePayment(payment, except) {
     for (const peer of this.connections) if (peer.ready && peer !== except && takes(peer, payment.bytes)) this.send(peer, TYPES.payment, payment.bytes);
   }
+
+  // Offers `peer` every payment that waits now, the best first: up to `first` bytes at once, then up to one block's worth every
+  // WELCOME_REST_MS. Before 1.2.7 it ended after one block's worth, so a new node never heard of the rest from this one. What comes
+  // in later is passed on by itself.
+  offerWaiting(peer, first = WELCOME_BYTES) {
+    clearTimeout(peer.welcomeRest);
+    const list = this.queue.all().filter(payment => takes(peer, payment.bytes));
+    let at = 0;
+    const step = most => {
+      for (let bytes = 0; at < list.length; at++) {
+        if (!this.queue.get(list[at].id)) continue; // in a block by now, or gone
+        if (bytes + list[at].bytes.length > most) break;
+        bytes += list[at].bytes.length;
+        this.send(peer, TYPES.payment, list[at].bytes);
+      }
+      if (at < list.length) peer.welcomeRest = setTimeout(() => {
+        // Not while catching up (all is offered again after it), and not to a node that doesn't read what it is sent.
+        if (this.closed || peer.gone || !this.connections.has(peer) || this.holding || peer.socket.writableLength > this.maxUnsent / 4) return;
+        step(this.queue.room);
+      }, WELCOME_REST_MS);
+    };
+    step(first);
+  }
+  offerAll() { for (const peer of this.connections) if (peer.ready) this.offerWaiting(peer, this.queue.room); }
 
   dropSilent() {
     const now = Date.now();
@@ -582,7 +636,7 @@ export class Peers {
       for (const peer of ready) peer.far = false;
       this.log('Caught up with the other nodes again.');
       // What waited while this node caught up goes out now, once (1.2.4: while `alone` nothing is passed on).
-      if (!this.holding) for (const payment of this.queue.pick()) this.sharePayment(payment);
+      if (!this.holding) this.offerAll();
       this.onPeers(); // a miner that waited for the chain starts now (node.js)
     }
   }
@@ -709,8 +763,10 @@ export class Peers {
   async handle(peer, type, body) {
     if (peer.link) {
       // Once the link is protected, nothing travels outside it.
-      if (type !== TYPES.sealed) throw cheat('It sent an unprotected message on a protected link.');
-      ({ type, body } = peer.link.open(body));
+      if (type !== TYPES.sealed) throw turnAway(peer, 'It sent an unprotected message on a protected link.');
+      // A message that doesn't open was changed on the way, and nothing says that the other node did it: anyone on the path can.
+      // The connection ends, without a ban (1.2.7).
+      try { ({ type, body } = peer.link.open(body)); } catch (error) { peer.harmless = true; throw error; }
       if (!(body.length <= this.inner[type])) throw cheat('A message was too big or had an unknown type.');
       if (!peer.ready) return this.takeIdentity(peer, type, body);
     } else if (!peer.ready) {
@@ -860,26 +916,9 @@ export class Peers {
     peer.ready = true;
     this.peersChanged();
     if (peer.level >= 1) this.send(peer, TYPES.about, this.about);
-    // The waiting payments: the best first, up to WELCOME_BYTES; the rest once the node has stayed a while (1.2.3).
-    const sent = new Set();
-    let bytes = 0;
     // While this node is behind the network it doesn't pass on waiting payments: its view of the accounts may be old (1.2.4:
     // payments signed with keys an account has since changed got a catching-up node banned by its peers).
-    for (const payment of this.holding ? [] : this.queue.pick()) {
-      if (!takes(peer, payment.bytes)) continue;
-      if (bytes + payment.bytes.length > WELCOME_BYTES) {
-        peer.welcomeRest = setTimeout(() => {
-          if (this.closed || peer.gone || !this.connections.has(peer)) return;
-          // Not while catching up, and not to a node that doesn't read what it is sent.
-          if (this.holding || peer.socket.writableLength > this.maxUnsent / 4) return;
-          for (const later of this.queue.pick()) if (!sent.has(later.id) && takes(peer, later.bytes)) this.send(peer, TYPES.payment, later.bytes);
-        }, WELCOME_REST_MS);
-        break;
-      }
-      bytes += payment.bytes.length;
-      sent.add(payment.id);
-      this.send(peer, TYPES.payment, payment.bytes);
-    }
+    if (!this.holding) this.offerWaiting(peer);
     if (peer.dialled !== undefined) this.reach(peer);
     if (this.find && peer.level >= FIND_LEVEL) {
       // A node others can connect to says so to the nodes it dials: "I listen on this port".
@@ -899,6 +938,7 @@ export class Peers {
   reach(peer) {
     const host = plain(peer.socket.remoteAddress ?? ''); // the address itself, also when a name was dialled
     peer.reached = true;
+    if (!peer.once && !LOOPBACK.test(host)) this.toldHomes.add(home(host));
     if (!isIPv4(host)) return;
     peer.at = `${host}:${readPeer(String(peer.dialled)).port}`;
     this.know(peer.at, Date.now());
@@ -969,10 +1009,17 @@ export class Peers {
     const nodes = decodeNodes(body);
     if (!this.find) return;
     const now = Date.now();
-    if (now - (peer.takenSince ?? 0) > 60 * 60_000) Object.assign(peer, { takenSince: now, taken: 0 });
     const from = plain(peer.socket.remoteAddress ?? '');
+    // Counted per home, not per connection, so connecting again doesn't start a new count (1.2.7). All of Tor is one home.
+    const source = peer.onion ? 'onion' : home(from);
+    let count = this.takenFrom.get(source);
+    if (!count || now - count.since > 60 * 60_000) {
+      this.takenFrom.delete(source);
+      if (this.takenFrom.size >= MAX_BANS) this.takenFrom.delete(this.takenFrom.keys().next().value);
+      this.takenFrom.set(source, count = { since: now, taken: 0 });
+    }
     for (const { host, port } of nodes) {
-      if (peer.taken >= MAX_TAKEN) return;
+      if (count.taken >= MAX_TAKEN) return;
       if (!host) {
         // The sender's own: the address this node sees it from, and the port it says it listens on.
         if (peer.onion || !isIPv4(from) || (from.startsWith('127.') && port === this.port)) continue;
@@ -980,7 +1027,7 @@ export class Peers {
         if (peer.claims !== peer.at) this.know(peer.claims);
       } else if (isIPv4(host) && (!isLocal(host) || (!peer.onion && isLocal(from))) && !(host.startsWith('127.') && port === this.port)) this.know(`${host}:${port}`);
       else continue;
-      peer.taken++;
+      count.taken++;
     }
   }
 
@@ -991,7 +1038,12 @@ export class Peers {
     if (this.closed || [...this.connections].filter(peer => peer.dialled !== undefined).length >= this.outbound) return;
     const now = Date.now();
     const taken = new Set();
+    // One dialled node per home, so one computer with many ports can't take this node's places (1.2.7). Local addresses
+    // aren't held to that: several nodes on one computer or network are a test or a home setup.
+    const homes = new Set();
     for (const peer of this.connections) {
+      const there = plain(peer.socket.remoteAddress ?? '') || (peer.dialled !== undefined ? readPeer(String(peer.dialled)).host : '');
+      if (peer.dialled !== undefined && there && !isLocal(there)) homes.add(home(there));
       if (peer.at) taken.add(peer.at);
       if (peer.once) taken.add(String(peer.dialled));
       // A node dialled by name is known by its address only once it has said hello. Its open connection counts already.
@@ -1001,16 +1053,22 @@ export class Peers {
     const waits = entry => (entry.tried ? Math.min(6 * 60 * 60_000, this.retryKnown * 2 ** Math.min(entry.fails, 10)) : 0);
     // In Veil mode (from 1.2.2) only onion addresses: an IP address through Tor would leave through an exit, and many
     // hosts drop traffic from Tor exits.
-    const free = [...this.book].filter(([key, entry]) => !taken.has(key) && now - entry.tried >= waits(entry) && !this.banned(home(readPeer(key).host))
+    const free = [...this.book].filter(([key, entry]) => !taken.has(key) && !homes.has(home(readPeer(key).host)) && now - entry.tried >= waits(entry) && !this.banned(home(readPeer(key).host))
       && !((this.cooling.get(home(readPeer(key).host)) ?? 0) > now) // one that was let go isn't looked for again while it cools off (1.2.5)
       && (!this.proxy || /\.onion$/i.test(readPeer(key).host)));
     const worked = free.filter(([, entry]) => entry.good);
     const heard = free.filter(([, entry]) => !entry.good);
-    // A node that claimed an address and is connected right now is checked first: its address is the most useful.
-    const claimed = heard.filter(([key]) => [...this.connections].some(peer => peer.claims === key));
-    const pool = claimed.length ? claimed : heard.length && (!worked.length || randomInt(2)) ? heard : worked;
+    // An address a connected node claims for itself gets no head start: anyone can claim one, and connect again to claim the
+    // next (1.2.7). The home is picked first and then one of its addresses, so many ports on one home are no better than one.
+    const pool = heard.length && (!worked.length || randomInt(2)) ? heard : worked;
     if (!pool.length) return;
-    const [key, entry] = pool[randomInt(pool.length)];
+    const byHome = new Map();
+    for (const item of pool) {
+      const { host } = readPeer(item[0]), of = isLocal(host) ? item[0] : home(host);
+      byHome.set(of, [...(byHome.get(of) ?? []), item]);
+    }
+    const choices = [...byHome.values()][randomInt(byHome.size)];
+    const [key, entry] = choices[randomInt(choices.length)];
     entry.tried = now;
     this.dial(key, { once: true });
   }
@@ -1033,7 +1091,8 @@ export class Peers {
     if (!this.file || !this.find) return;
     const nodes = [...this.book].filter(([, entry]) => entry.good).sort((a, b) => b[1].good - a[1].good).slice(0, 200).map(([at, { good }]) => ({ at, good }));
     try {
-      writeFileSync(`${this.file}.part`, `${JSON.stringify({ version: 1, nodes })}\n`);
+      rmSync(`${this.file}.part`, { force: true }); // a name planted there (a link to a file elsewhere) is removed first and never written through (1.2.8)
+      writeFileSync(`${this.file}.part`, `${JSON.stringify({ version: 1, nodes })}\n`, { flag: 'wx' });
       renameSync(`${this.file}.part`, this.file);
     } catch (error) {
       this.log(`Couldn't save where the other nodes are: ${error.message}`);
@@ -1212,6 +1271,7 @@ export class Peers {
       peer.sync = null;
       return peer.work === sync.claimed ? undefined : this.sync(peer);
     }
+    if (this.closed) return undefined; // stopped meanwhile: the file with the blocks is closed, or about to be (1.2.7)
     if (!this.chain.entries.has(wanted)) this.chain.add(body); // unless another node brought it first
     this.checked.delete(wanted);
     this.relayed.in++;
@@ -1247,7 +1307,7 @@ export class Peers {
     const most = settled >= 1 ? settled : height;
     if (most < 1) return;
     for (const peer of this.connections) {
-      if (!peer.ready || !peer.about?.reward || peer.sync || peer.check || now < (peer.nextCheck ?? 0) || !this.caughtUp(peer)) continue;
+      if (!peer.ready || !peer.about?.reward || peer.sync || peer.check || peer.far || now < (peer.nextCheck ?? 0) || !this.caughtUp(peer)) continue;
       const heights = new Set();
       while (heights.size < Math.min(CHECK_BLOCKS, most)) heights.add(randomInt(1, most + 1));
       const ids = [...heights].map(at => this.chain.best[at].id);
@@ -1339,7 +1399,7 @@ export class Peers {
 
   // The reward addresses that count right now, each with the version of the node that announced it: the node is
   // connected, says it has caught up, and passed its last spot check. A home (one IPv4 address, or one IPv6 /56)
-  // counts for one address at a time: the one its first connection announced. Nodes on this computer aren't held to
+  // counts for one address at a time: the one its first checked connection announced. Nodes on this computer aren't held to
   // that unless asked, so local setups work. Homes are only looked at here, and never kept.
   counted() {
     const homes = new Map(); // home -> the address it counts for
@@ -1350,10 +1410,13 @@ export class Peers {
       const address = plain(peer.socket.remoteAddress ?? '');
       if (this.oneLocal || peer.onion || !LOOPBACK.test(address)) {
         const from = peer.onion ? 'onion' : home(address); // all of Tor is one home: it can't show more (1.2.4)
+        // Only a node that passed its check and has caught up takes its home's place: before 1.2.7 a visitor without a
+        // chain could hold it.
+        if (!(peer.checked && !peer.far && this.caughtUp(peer))) continue;
         if (!homes.has(from)) homes.set(from, reward);
         if (homes.get(from) !== reward) continue;
       }
-      if (peer.checked && this.caughtUp(peer)) found.set(reward, peer.about.version);
+      if (peer.checked && !peer.far && this.caughtUp(peer)) found.set(reward, peer.about.version);
     }
     return found;
   }

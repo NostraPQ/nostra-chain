@@ -10,7 +10,7 @@
 // installer's line instead: a running node there keeps its files locked, and that path isn't tested yet.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -72,7 +72,9 @@ export function servicesOf(home, dir = SYSTEMD) {
   if (!existsSync(dir)) return [];
   const units = new Set();
   const mentions = path => { try { return readFileSync(path, 'utf8').includes(join(home, 'bin', 'nostra')); } catch { return false; } };
-  for (const name of readdirSync(dir)) {
+  let names = [];
+  try { names = readdirSync(dir); } catch { return []; } // a folder this user may not read (1.2.7: the update ended with an error after it was done)
+  for (const name of names) {
     if (name.endsWith('.service') && mentions(join(dir, name))) units.add(name);
     if (name.endsWith('.service.d')) {
       try { for (const conf of readdirSync(join(dir, name))) if (conf.endsWith('.conf') && mentions(join(dir, name, conf))) units.add(name.slice(0, -2)); } catch {}
@@ -80,6 +82,8 @@ export function servicesOf(home, dir = SYSTEMD) {
   }
   return [...units].sort();
 }
+
+const quietly = path => { try { rmSync(path, { recursive: true, force: true }); } catch {} };
 
 // Returns the exit code. Everything it needs can be given, for the tests.
 export async function update({
@@ -148,7 +152,8 @@ Your chain and your wallet are kept.`);
         stop(`The archive doesn't hold nostra ${latest}. Nothing was changed.`);
       }
       // The new launcher first, next to the old one, so a full disk or a locked bin/ stops it before anything is swapped.
-      try { copyFileSync(join(work, 'app', 'nostra'), launcher); chmodSync(launcher, 0o755); } catch (error) { failed(`Couldn't write ${launcher}`, error); }
+      // A name planted at bin/nostra.new is removed first, and the copy never goes through it (1.2.8).
+      try { rmSync(launcher, { force: true }); copyFileSync(join(work, 'app', 'nostra'), launcher, fsConstants.COPYFILE_EXCL); chmodSync(launcher, 0o755); } catch (error) { failed(`Couldn't write ${launcher}`, error); }
       // The swap, three renames: the old app aside, the new one in, the new launcher in. If one fails, all goes back.
       try { rmSync(join(home, 'app.old'), { recursive: true, force: true }); renameSync(join(home, 'app'), join(home, 'app.old')); } catch (error) { failed(`Couldn't move the old version aside`, error); }
       try {
@@ -164,10 +169,10 @@ Your chain and your wallet are kept.`);
         renameSync(join(home, 'app.old'), join(home, 'app'));
         failed(`The new launcher couldn't be put in place`, error);
       }
-      rmSync(join(home, 'app.old'), { recursive: true, force: true });
+      quietly(join(home, 'app.old')); // the new version is in place: what can't be removed now doesn't make the update a failed one
     } finally {
-      rmSync(work, { recursive: true, force: true });
-      rmSync(launcher, { force: true });
+      quietly(work);
+      quietly(launcher);
     }
     const services = servicesOf(home, systemd);
     log(`Updated to nostra ${latest} (from ${version}). Your chain and your wallet are kept.
