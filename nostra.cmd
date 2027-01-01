@@ -11,6 +11,8 @@ rem   nostra update [--check]   says whether there is a newer release, and how t
 rem Your chain is kept in %USERPROFILE%\nostra\data and your wallet in %USERPROFILE%\nostra\wallet.json.
 rem If the node stops because of an error, it starts again by itself after 10 seconds.
 setlocal
+rem Windows looks for a program in the current folder first: a node.exe lying there would run instead of Node.js. This turns that off.
+set "NoDefaultCurrentDirectoryInExePath=1"
 if "%NOSTRA_HOME%"=="" if exist "%~dp0..\app\chain\start.js" set "NOSTRA_HOME=%~dp0.."
 if "%NOSTRA_HOME%"=="" set "NOSTRA_HOME=%USERPROFILE%\nostra"
 set "APP=%~dp0chain"
@@ -19,7 +21,7 @@ if "%NOSTRA_DATA%"=="" set "NOSTRA_DATA=%NOSTRA_HOME%\data"
 if "%NOSTRA_WALLET%"=="" set "NOSTRA_WALLET=%NOSTRA_HOME%\wallet.json"
 set "NOSTRA_LAUNCHER=1"
 
-where node >nul 2>nul
+where $PATH:node >nul 2>nul
 if errorlevel 1 (
   echo Nostra needs Node.js 22 or later, and it isn't installed. Get the LTS version from https://nodejs.org
   exit /b 1

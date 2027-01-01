@@ -31,17 +31,33 @@ mkdir -p "$NOSTRA_DATA"
 
 # Runs the node, and starts it again if it stops because of an error (not after Ctrl+C).
 run_node() {
-  trap 'stopping=1' INT TERM
   stopping=0
+  child=
+  trap 'stopping=1; [ -z "$child" ] || kill -TERM "$child" 2>/dev/null' INT TERM
   while :; do
-    node "$APP/start.js" "$@"
-    code=$?
+    if [ -t 0 ]; then
+      node "$APP/start.js" "$@"
+      code=$?
+    else
+      # No terminal (a service, a container): a signal that reaches only this script is passed on, and the node gets the time to
+      # close its files. A shell that runs a program in front of it would not hear the signal before that program ends.
+      node "$APP/start.js" "$@" <&0 &
+      child=$!
+      wait "$child"
+      code=$?
+      while kill -0 "$child" 2>/dev/null; do wait "$child"; code=$?; done
+      child=
+    fi
     if [ "$code" -eq 0 ] || [ "$stopping" -eq 1 ] || [ "$code" -eq 130 ]; then exit 0; fi
     # 2 means it crashed while running, and above 128 that something killed it. Anything else (1) means it couldn't
     # start, like a port in use or a wrong address: the message above says why, and trying again wouldn't help.
     if [ "$code" -ne 2 ] && [ "$code" -le 128 ]; then exit "$code"; fi
     echo "The node stopped. It starts again in 10 seconds (Ctrl+C to quit)."
-    sleep 10 || exit 0
+    sleep 10 &
+    child=$!
+    wait "$child"
+    child=
+    if [ "$stopping" -eq 1 ]; then exit 0; fi
   done
 }
 
@@ -56,7 +72,7 @@ case "$command" in
   update) exec node "$APP/update.js" "$@" ;;
   version|--version|-v)
     if [ $# -gt 0 ]; then echo "nostra version takes nothing after it." >&2; exit 1; fi
-    node -p "'nostra ' + require('$APP/package.json').version" ;;
+    node -p "'nostra ' + require(process.argv[1]).version" "$APP/package.json" ;;
   help|--help|-h|'')
     # nostra help, or the help of one command: nostra help watch, nostra help wallet send
     what="${1:-}"

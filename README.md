@@ -13,7 +13,7 @@ nostra mine                                      # mine N to it
 nostra node --public                             # or run a node that helps the network grow
 ```
 
-Version 1.2.6. Node.js 22 or later, nothing else.
+Version 1.2.8. Node.js 22 or later, nothing else.
 
 **Real coins.** On the mainnet, N are real coins, and a payment can't be undone. Write down your 24 words and keep
 them offline: nobody can bring a wallet back without them, and nobody from Nostra will ever ask for them. The code
@@ -42,7 +42,7 @@ The mainnet runs the same program as the testnet, with the mainnet's rules:
 - **Steadier block times.** The difficulty follows the last 60 blocks, and a long wait counts for up to 20 block
   times, so the chain gets back to pace faster when a big miner leaves. A block dated too far behind is refused.
 - **Safer against a fake chain.** Releases carry checkpoints: blocks every node agrees on and never leaves.
-  The testnet has seven. The mainnet's newest is block 5,820, in 1.2.0 and every release since.
+  The testnet has seven. The mainnet's newest is block 25,640, in 1.2.8 (block 5,820 from 1.2.0).
   A node refuses a far-away branch before spending any mining checks on it, and a node that keeps sending one is
   banned for a day. Block data is only fetched for a branch whose headers already show more work.
 - **Encrypted links between nodes.** Nodes that both run 1.0.0 or later talk over a protected link: keys agreed with X25519
@@ -253,7 +253,7 @@ From the repository folder:
 npm test
 ```
 
-503 tests, and all 503 pass, in about 30 minutes on a laptop. Every push also runs them on GitHub: see the
+604 tests, and all 604 pass, in about 30 minutes on a laptop. Every push also runs them on GitHub: see the
 [Actions page](https://github.com/NostraPQ/nostra-chain/actions). They cover the payment formats and both signatures,
 NIST's ACVP known answers for ML-DSA-65 and SLH-DSA-SHA2-128s, fuzzed payments, blocks and peer messages, replay
 across networks, double spends, reorganisations and the private-miner attack, difficulty on both networks' numbers,
@@ -270,7 +270,7 @@ to 4400 on `127.0.0.1`, so stop a local node first.
   paths changed. See
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - `docs/protocol.md`: the consensus rules.
-- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.6, 1.2.5, 1.2.4, 1.2.3, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
+- `SHA256SUMS-mainnet`: the sums of the release archives, 1.2.8, 1.2.6, 1.2.5, 1.2.4, 1.2.3, 1.2.2, 1.2.1, 1.2.0, 1.1.0, 1.0.1 and 1.0.0.
 - `release/build.py`: builds this version's archives again from this repository.
 
 ## Licence

@@ -44,7 +44,7 @@ no reward. A normal issue is for typos, the docs and build problems. If you're n
 
 ## What is protected, and what isn't yet
 
-This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.2.3, 1.2.4, 1.2.5 and 1.2.6.
+This part describes the mainnet releases, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.2.1, 1.2.2, 1.2.3, 1.2.4, 1.2.5, 1.2.6 and 1.2.8.
 The testnet has needed the same code (1.1.0-rc1 or later) since its block 16,100.
 
 Nobody outside the team has checked the chain's code yet. The consensus rules and the link protocol are written out
@@ -65,8 +65,9 @@ Protected:
   final after 100 blocks. The limit holds for a node that has caught up: a node that just started, also after a restart,
   follows the chain with the most work until it has caught up.
 - A new node finds the network through three starter nodes on separate servers (one on the testnet). Releases
-  after the first carry a checkpoint (the newest is block 5,820, from 1.2.0 on) and a lowest amount of work, so a new node
-  can't be held on a made-up chain. The testnet has these too.
+  after the first carry a checkpoint (the newest is block 25,640, from 1.2.8 on; block 5,820 from 1.2.0) and a lowest amount of work,
+  so a made-up chain must carry the real blocks up to the checkpoint, which makes holding a new node on one hard. A new node whose
+  every connection an attacker controls can still be misled about the blocks after it. The testnet has these too.
 - Limits on peers, message sizes, payments from peers and API requests, and bans for nodes that break the rules.
 - From 1.1.0, a web page can't make a node on the same computer take a payment, a key change or mined work: a POST that a
   browser sends must say it is JSON, which a page can only do after the node said yes to it. Behind a web server,
@@ -120,7 +121,7 @@ Protected:
 
 Not protected yet:
 
-- The mainnet's newest checkpoint is block 5,820, in 1.2.0 (1.1.0 has block 5,550, 1.0.1 block 170). For blocks after it, and for every block on a node that runs 1.0.0,
+- The mainnet's newest checkpoint is block 25,640, in 1.2.8 (1.2.0 has block 5,820, 1.1.0 block 5,550, 1.0.1 block 170). For blocks after it, and for every block on a node that runs 1.0.0,
   a node that has just started, or was cut off from every other node, follows the chain with the most work until it
   has caught up.
 - A protected link checks the other node's key only when you give it, with `--peer host:port#<node key>`. Without it,
