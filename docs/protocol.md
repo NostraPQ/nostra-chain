@@ -1,4 +1,4 @@
-# Nostra protocol (version 1, release 1.2.6)
+# Nostra protocol (version 1, release 1.2.8)
 
 The consensus rules of the Nostra chain, as built in `chain/`. Every node must follow these exactly; a node that
 follows different rules is on a different chain. Where this text and the code disagree, the code (`chain/rules.js`,
@@ -224,7 +224,7 @@ limit is a node rule, so it isn't part of the genesis id.
 **Checkpoints.** A release may carry checkpoints for a network: a height and the id of the block the network has
 there, with `minWork`, the chain's total work at the newest one. A node refuses a header at a checkpoint height with
 another id, and never moves to a branch that forks below its newest checkpoint that it has, caught up or not. A chain
-with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1, and its newest block 5,820, in 1.2.0 and every release since. 1.0.0
+with less than `minWork` never counts as caught up. The mainnet's first is block 170, in release 1.0.1, and its newest block 25,640, in 1.2.8 (block 5,820 from 1.2.0). 1.0.0
 was made before the first block and has none (`chain/checkpoint.js` proposes a new one from two nodes and refuses a release whose newest checkpoint
 is more than two weeks of blocks old). The testnet's are in `rules.js` (`TESTNET_CHECKPOINTS`, heights 500 to 3,350).
 Checkpoints are a node rule too: they aren't part of the genesis id, and a block is never valid because of one.
@@ -361,8 +361,8 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   On the testnet it is a tenth of that: 0.0001 N for each 1,000 bytes (132,100, 112,580, 132,060, 151,580). This is
   node policy: a miner may still put cheaper payments in its own blocks, and a later release can change it without
   changing the chain's rules.
-- **Queue:** at most 1,000 waiting, 10 per sender, counters in order. Best fee per byte first; when full, a better fee
-  per byte pushes out the cheapest last payment of another sender. No payments from an account while its key change
+- **Queue:** at most 1,000 waiting, 10 per sender, counters in order. Best fee per byte first; when full, a payment pushes out the cheapest last payment of another sender only if it pays
+  at least the lowest fee per byte more (from 1.2.8; before, any better fee per byte did). No payments from an account while its key change
   waits, and no key change while its payments wait. A payment that arrives before the ones ahead of it is kept apart (10 for
   one sender, 200 in all, at most 10 minutes) and goes in when they arrive. Blocks are filled by bytes, up to 1 MB unless the miner chooses
   more with `--fill` (up to the network's biggest block).
@@ -403,7 +403,7 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   with them and a node without agree on the same chain.
 - **Finding nodes:** a node asks each node it dialled for addresses (type 13) and passes on only addresses it reached
   itself within the last 24 hours or is connected to now. It keeps 8 connections of its own choosing, knows at most
-  1,000 addresses, takes at most 256 from one node in an hour, and keeps the newest 200 that worked in `peers.json` for
+  1,000 addresses, takes at most 256 from one node in an hour (from 1.2.8 counted over all connections from one place), and keeps the newest 200 that worked in `peers.json` for
   14 days, so it finds the network again without the seeds. IPv4 only for now. `--only-peers` turns this off.
 - **Catching up:** a node asks for headers first and downloads blocks only for a branch whose headers already show more
   work. While catching up it asks for up to 16 blocks ahead of the one it is checking; the answers must come back in
@@ -415,7 +415,7 @@ These keep a node fair and protect it. Blocks don't check them, and nodes may di
   disconnected). At most 64 incoming connections (`--places` changes it), 8 from one address on a public node (so several nodes
   behind one shared address still get in; from 1.2.2, 32 from this computer itself, where Tor hands over every onion visitor). From 1.2.3 a
   public node takes at most 20 new connections a minute from one address (120 from this computer), and sends a new node at most
-  256 KB of waiting payments at once, the rest after 20 s. Over protected links, two connections are the same node only if both
+  256 KB of waiting payments at once, the rest after 20 s (from 1.2.8 in steps of 20 s, one block's worth each). Over protected links, two connections are the same node only if both
   proved the same node key; a plain connection that only names another node never closes one that is already there. From
   1.2.4 a new onion visitor can push out one that isn't settled when their 32 places are full: picked at random among
   the newest half of those past the usual rules (unfinished after 15 s, or nothing useful for a minute); at most half the
