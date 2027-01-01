@@ -54,6 +54,7 @@ async function pair(t) {
     assert.equal(taker.peers.banned('127.0.0.1'), false, 'an honest node was banned');
     assert.ok(!((taker.peers.cooling?.get('127.0.0.1') ?? 0) > Date.now()), 'an honest node is refused for a while');
     assert.equal(taker.peers.count, 1, 'an honest node was let go');
+    assert.equal(sockets.size, 2, 'an honest node was let go and came back'); // one connection has two ends, and none was opened after it
   };
   return { giver, taker, meet, welcome };
 }
@@ -69,20 +70,28 @@ async function give(node, list) {
 }
 const sameTip = (one, two) => until(() => one.chain.tip.id === two.chain.tip.id, 10);
 
+// On a busy computer the block can come before enough of the payments. Then the race didn't happen, and the whole set-up is made again.
+// Only that is tried again: a lost, refused or banned node fails the test at once, whether the race happened or not.
+const TRIES = 5;
 test('an honest node that has a key change first stays connected', async t => {
-  const { giver, taker, meet, welcome } = await pair(t);
-  await meet();
-  let early = 0; // payments that came before the block: without enough of them this test would prove nothing
-  const { submit } = taker.peers;
-  taker.peers.submit = (...given) => { if (taker.chain.tip.id !== giver.chain.tip.id) early++; return submit(...given); };
-  giver.chain.add(makeBlock(giver.chain, { payments: changes }));
-  assert.equal(await give(giver, withNewKeys), 24);
-  await until(() => early > 20 || !taker.peers.count, 5).catch(() => {});
-  await pause(6 * DELAY);
-  welcome();
-  assert.ok(early > 20, `only ${early} payments came before the block: the race didn't happen`);
-  await sameTip(giver, taker);
-  welcome();
+  const counts = [];
+  while (counts.length < TRIES) {
+    const { giver, taker, meet, welcome } = await pair(t);
+    await meet();
+    let early = 0; // payments that came before the block: without enough of them this test would prove nothing
+    const { submit } = taker.peers;
+    taker.peers.submit = (...given) => { if (taker.chain.tip.id !== giver.chain.tip.id) early++; return submit(...given); };
+    giver.chain.add(makeBlock(giver.chain, { payments: changes }));
+    assert.equal(await give(giver, withNewKeys), 24);
+    await until(() => early > 20 || !taker.peers.count, 5).catch(() => {});
+    await pause(6 * DELAY);
+    welcome();
+    await sameTip(giver, taker);
+    welcome();
+    if (early > 20) return;
+    counts.push(early);
+  }
+  assert.fail(`only ${counts.join(', ')} payments came before the block: the race didn't happen in ${TRIES} tries`);
 });
 
 test('an honest node one block behind a key change stays connected', async t => {

@@ -9,7 +9,9 @@ import { join } from 'node:path';
 import { concat, fromHex, fromNumber, toHex } from '../bytes.js';
 import { startNode } from '../node.js';
 import { encodeAbout, encodeMessage, TYPES } from '../peers.js';
-import { mineMany, network, newChain, person, until } from './helpers.js';
+import { mine, mineMany, network, newChain, pay, person, until } from './helpers.js';
+import { encodeHeader } from '../block.js';
+import { REWARD_WAIT } from '../rules.js';
 
 const ana = person('ana');
 const ben = person('ben');
@@ -160,4 +162,77 @@ test('big blocks held back by a check come one by one, and the node that asked f
   await until(() => got.length === 16 || closed, 15);
   assert.equal(closed, false, 'it was cut off');
   assert.equal(got.length, 16);
+});
+
+// From 1.2.7h (outside report, 27 Dec): the counting node's own API gave out the header and the signed payments of a block
+// it was checking, and those rebuild the block byte for byte. While a check lasts, the API holds them back too.
+const API = 4356;
+const read = async path => { const r = await fetch(`http://127.0.0.1:${API}/api/${path}`); return { status: r.status, json: r.ok ? await r.json() : null }; };
+async function rebuild(id) {
+  const block = await read(`blocks/${id}`);
+  if (block.status !== 200) return null;
+  const b = block.json;
+  const parts = [encodeHeader({ height: b.height, previous: b.previous, payments: b.paymentsHash, miner: b.miner, time: b.time, nonce: BigInt(b.number) })];
+  for (const { id: payment } of b.payments) {
+    const signed = await read(`signed/${payment}`);
+    if (signed.status !== 200) return null;
+    parts.push(fromHex(signed.json.payment));
+  }
+  return Buffer.concat(parts.map(part => Buffer.from(part)));
+}
+
+test('a relay that rebuilds its answers from the seed\'s own API is not counted (1.2.7h)', async t => {
+  const logs = [];
+  const seed = await starter(t)(4304, [], { countNodes: FAST, patience: 3000, api: API, log: line => logs.push(line) });
+  mine(seed.chain, { miner: ana.address });
+  mineMany(seed.chain, REWARD_WAIT);
+  mine(seed.chain, { payments: [pay(ana, ben)] });
+  mineMany(seed.chain, 12);
+  // Outside a check the rebuild is exact, so without the hold this relay would pass.
+  for (const at of [3, REWARD_WAIT + 2]) {
+    const entry = seed.chain.best[at];
+    assert.deepEqual(await rebuild(entry.id), Buffer.from(seed.chain.store.read(entry.place)), `block ${at}`);
+  }
+  let asked = 0, busy = 0;
+  const relay = await byHand(4304, {
+    about: { version: '1.2.6', reward: ana.address },
+    on: async ({ type, body }) => {
+      if (type !== TYPES.getBlock) return;
+      asked++;
+      const bytes = await rebuild(toHex(body));
+      if (bytes) relay.write(encodeMessage(TYPES.block, bytes));
+      else busy++;
+    },
+  });
+  relay.write(encodeMessage(TYPES.tip, fromNumber(seed.chain.tip.work, 32)));
+  const peer = () => [...seed.peers.connections].find(p => p.about?.reward === ana.address);
+  await until(() => peer()?.checked === false && asked >= 3, 8);
+  assert.ok(busy >= 1, 'the API held the checked blocks back');
+  assert.equal(seed.peers.counted().size, 0);
+  await wait(1500);
+  assert.equal(seed.peers.counted().size, 0);
+  assert.equal(seed.nodes.nodes.size, 0);
+});
+
+test('while a check lasts the API answers 503 for its blocks and their payments, and the rest as before (1.2.7h)', async t => {
+  const seed = await starter(t)(4304, [], { countNodes: { ...FAST, checkEvery: 60_000 }, patience: 30_000, api: API });
+  mine(seed.chain, { miner: ana.address });
+  mineMany(seed.chain, REWARD_WAIT);
+  const paid = pay(ana, ben);
+  mine(seed.chain, { payments: [paid] });
+  mineMany(seed.chain, 5);
+  const at = REWARD_WAIT + 2, entry = seed.chain.best[at];
+  const [{ id: payment }] = (await read(`blocks/${at}`)).json.payments;
+  await byHand(4304);
+  await until(() => seed.peers.count === 1);
+  const [peer] = seed.peers.connections;
+  peer.check = { ids: [entry.id], answers: 0, ok: true, over: false, deadline: Date.now() + 20_000 };
+  assert.equal((await read(`blocks/${entry.id}`)).status, 503);
+  assert.equal((await read(`blocks/${at}`)).status, 503, 'by height too');
+  assert.equal((await read(`signed/${payment}`)).status, 503);
+  assert.equal((await read(`blocks/${at - 1}`)).status, 200, 'other blocks are not held');
+  assert.equal((await read(`payments/${payment}`)).status, 200, 'the payment itself still shows');
+  peer.check.over = true; // the check ended
+  assert.equal((await read(`blocks/${entry.id}`)).status, 200);
+  assert.equal((await read(`signed/${payment}`)).json.payment, toHex(paid));
 });

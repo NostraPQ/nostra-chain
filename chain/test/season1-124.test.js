@@ -5,18 +5,18 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { connect as dialTcp, createServer } from 'node:net';
 import { join } from 'node:path';
-import { ANCHORS, believableHeight, plannedHeight } from '../believable.js';
+import { ANCHOR_SPEED, ANCHORS, believableHeight, plannedHeight } from '../believable.js';
 import { toHex } from '../bytes.js';
 import { KEY_BUILD_EVERY, MAX_SIDE_BYTES, sideLimit } from '../chain.js';
 import { check } from '../check.js';
 import { startNode } from '../node.js';
 import { decodeNodes, encodeNodes, Peers, TYPES } from '../peers.js';
-import { highestBelievable, NETWORKS } from '../rules.js';
+import { highestBelievable, MAINNET_CHECKPOINTS, NETWORKS } from '../rules.js';
 import { parseClean } from '../style.js';
 import { freePort, mineMany, network, newChain, until } from './helpers.js';
 
 const socket = (remoteAddress = '127.0.0.1') => ({ remoteAddress, destroyed: false, writes: [], writableLength: 0, destroy() { this.destroyed = true; }, write(bytes) { this.writes.push(bytes); } });
-const peersFor = (options = {}) => new Peers({ chain: newChain(), queue: { pick: () => [] }, submit() {}, port: 4200, log: () => {}, ...options });
+const peersFor = (options = {}) => new Peers({ chain: newChain(), queue: { pick: () => [], all: () => [] }, submit() {}, port: 4200, log: () => {}, ...options });
 const reward = n => `0x${String(n).repeat(64)}`;
 
 test('(1.2.4) the tip\'s RandomX key is never pushed out, and an OLDER key gets a cache at most every 10 s of the chain\'s own clock', t => {
@@ -148,19 +148,28 @@ test('(1.2.4) control characters from a node never reach the terminal', () => {
 
 test('(1.2.4) the wallet\'s height bound starts at the newest checkpoint, and real chains stay under it', () => {
   const at = (y, m, d, h, min) => Date.UTC(y, m, d, h, min) / 1000;
-  const mainnetLike = { name: 'nostra-mainnet-1', startTime: Date.UTC(2026, 11, 14, 14, 38, 5) / 1000, blockSeconds: 60, checkpoints: { 5820: ANCHORS['nostra-mainnet-1'].id } };
-  const now = at(2026, 11, 20, 11, 20);
-  assert.ok(believableHeight(mainnetLike, now) >= 8556, 'mainnet was at 8,556 then');
+  // 1.2.8: the anchor is the newest mainnet checkpoint, block 25,640, so it is live on a node that carries the checkpoints.
+  assert.equal(ANCHORS['nostra-mainnet-1'].height, Math.max(...Object.keys(MAINNET_CHECKPOINTS).map(Number)));
+  assert.equal(MAINNET_CHECKPOINTS[ANCHORS['nostra-mainnet-1'].height], ANCHORS['nostra-mainnet-1'].id);
+  // From the old anchor (block 5,820, 18 Dec 2026 12:59:13 UTC) to the new one the real chain stayed under the bound's speed.
+  const old = { height: 5820, time: 1797598753 }, anchor = ANCHORS['nostra-mainnet-1'];
+  assert.ok((anchor.height - old.height) / ((anchor.time - old.time) / 60) < ANCHOR_SPEED, 'mainnet ran slower than the bound');
+  const mainnetLike = { name: 'nostra-mainnet-1', startTime: Date.UTC(2026, 11, 14, 14, 38, 5) / 1000, blockSeconds: 60, checkpoints: { 25640: anchor.id } };
+  const now = at(2027, 0, 1, 14, 40);
+  assert.ok(believableHeight(mainnetLike, now) >= 25_991, 'mainnet was at 25,991 then');
   // A payment's last block counts from no higher than the planned height : above the real chain, so honest payments
   // get their full day, and at most about 6 h plus the chain's lag since the checkpoint above it.
-  assert.ok(plannedHeight(mainnetLike, now) > 8556 && plannedHeight(mainnetLike, now) < 8556 + 600);
+  assert.ok(plannedHeight(mainnetLike, now) > 25_991 && plannedHeight(mainnetLike, now) < 25_991 + 600);
   assert.equal(plannedHeight({ ...mainnetLike, checkpoints: {} }, now), null);
-  assert.ok(believableHeight(mainnetLike, now) <= 8556 + 2 * 1440, 'and the bound is under two days ahead of it');
-  assert.ok(highestBelievable(mainnetLike, now) > 8556 + 3 * 1440, 'the old one was over three days ahead');
-  assert.ok(believableHeight(NETWORKS.testnet, now) >= 19_694, 'testnet was at 19,694');
+  assert.ok(believableHeight(mainnetLike, now) <= 25_991 + 2 * 1440, 'and the bound is under two days ahead of it');
+  assert.ok(highestBelievable(mainnetLike, now) > 25_991 + 3 * 1440, 'the old one was over three days ahead');
+  assert.ok(believableHeight(NETWORKS.testnet, now) >= 27_175, 'testnet was at 27,175');
   assert.ok(believableHeight(NETWORKS.testnet, now) < highestBelievable(NETWORKS.testnet, now));
-  const other = { ...mainnetLike, checkpoints: { 5820: '00'.repeat(32) } };
+  const other = { ...mainnetLike, checkpoints: { 25640: '00'.repeat(32) } };
   assert.equal(believableHeight(other, now), highestBelievable(other, now), 'another chain with the same name: the old bound');
+  // A node without the new checkpoint (only 5,820) has no live anchor: the old bound, never a lower one.
+  const before = { ...mainnetLike, checkpoints: { 5820: '8e001ce2fc0b3731846484eb56a4cfaeaa89aa85d713dc1409fb6987130ce292' } };
+  assert.equal(believableHeight(before, now), highestBelievable(before, now));
   // A year on, the bound from the checkpoint still grows, but at a quarter of the speed since it, not half since the start.
   const later = now + 365 * 24 * 3600;
   assert.ok(believableHeight(mainnetLike, later) - highestBelievable(mainnetLike, later) < -100_000);
@@ -215,6 +224,7 @@ test('(1.2.4) a node that is behind doesn\'t pass on other nodes\' payments, nor
   const { pay, person } = await import('./helpers.js');
   const shared = [];
   node.peers.sharePayment = payment => shared.push(payment.id);
+  node.peers.offerAll = () => shared.push('all that waits');
   node.chain.alone = true; // catching up (from 1.2.4 the gate is `alone`, not `behind()`)
   node.submit(pay(person('miner'), person('ben'), { nonce: 0n }), { from: 'another node' });
   assert.deepEqual(shared, [], 'kept, not passed on');
@@ -261,7 +271,7 @@ test('(1.2.4) when a header must wait ("later"), the blocks of the headers check
   const ours = newChain(), theirs = newChain();
   mineMany(ours, 3);
   for (let i = 0; i < 6; i++) theirs.add(makeBlock(theirs, { miner: `0x${'ab'.repeat(32)}` })); // more work, another branch
-  const peers = new Peers({ chain: ours, queue: { pick: () => [] }, submit() {}, port: 4200, log: () => {} });
+  const peers = new Peers({ chain: ours, queue: { pick: () => [], all: () => [] }, submit() {}, port: 4200, log: () => {} });
   const real = ours.checkHeader.bind(ours);
   ours.checkHeader = (block, parent, options) => {
     if (block.height === 6) throw Object.assign(new Error('Try again later.'), { later: true }); // e.g. a RandomX cache
@@ -342,7 +352,7 @@ test('(1.2.4) a header of a block found broken, or built on one, is cheating', a
   mineMany(ours, 3);
   for (let i = 0; i < 4; i++) theirs.add(makeBlock(theirs, { miner: `0x${'cd'.repeat(32)}` }));
   ours.broken.add(theirs.best[2].id);
-  const peers = new Peers({ chain: ours, queue: { pick: () => [] }, submit() {}, port: 4200, log: () => {} });
+  const peers = new Peers({ chain: ours, queue: { pick: () => [], all: () => [] }, submit() {}, port: 4200, log: () => {} });
   const peer = { socket: socket('203.0.113.4'), ready: true, level: 3, work: theirs.tip.work, sync: { last: null, ids: [], next: 0, asked: [] }, heard: Date.now() };
   await assert.rejects(peers.takeHeaders(peer, Buffer.concat(theirs.best.slice(1).map(entry => Buffer.from(entry.header)))), error => error.cheat && /breaks the rules/.test(error.message));
 });
@@ -421,9 +431,9 @@ test('(1.2.4) a job that went stale while the dataset was set up stops before ha
 
 test('(1.2.4) payments that waited while the node caught up go out once it has', () => {
   const waiting = [{ id: 'p1', bytes: new Uint8Array(10).fill(1) }];
-  const peers = peersFor({ queue: { pick: () => waiting } });
+  const peers = peersFor({ queue: { all: () => waiting, get: () => true, room: 1e6 } }); // 1.2.7: all that waits, not one block of it
   const shared = [];
-  peers.sharePayment = payment => shared.push(payment.id);
+  peers.send = (peer, type, bytes) => { if (type === TYPES.payment) shared.push(waiting.find(payment => payment.bytes === bytes).id); };
   peers.connections.add({ ready: true, dialled: undefined, work: 0n, socket: socket('203.0.113.9') });
   assert.equal(peers.chain.alone, true);
   peers.watchAlone();
@@ -583,7 +593,7 @@ test('(1.2.4) old-key payments count per home like the rest: past 20 in an hour 
 test('(1.2.4) a node that answers "I don\'t have it" to a block it showed is not banned; the download ends and starts again', async () => {
   const ours = newChain(), theirs = newChain();
   mineMany(theirs, 5);
-  const peers = new Peers({ chain: ours, queue: { pick: () => [] }, submit() {}, port: 4200, log: () => {} });
+  const peers = new Peers({ chain: ours, queue: { pick: () => [], all: () => [] }, submit() {}, port: 4200, log: () => {} });
   const headers = Buffer.concat(theirs.best.slice(1).map(entry => Buffer.from(entry.header)));
   const body = height => Buffer.from(theirs.blockBytes(theirs.best[height])), none = Buffer.alloc(0);
   const asks = peer => peer.socket.writes.filter(bytes => bytes[0] === TYPES.getHeaders).length;
@@ -616,7 +626,7 @@ test('(1.2.4) a node that answers "I don\'t have it" to a block it showed is not
 test('(1.2.4) a missing block: news that came meanwhile starts the next download at once; again and again, the node is let go; a wrong block is still cheating', async () => {
   const ours = newChain(), theirs = newChain();
   mineMany(theirs, 2);
-  const peers = new Peers({ chain: ours, queue: { pick: () => [] }, submit() {}, port: 4200, log: () => {} });
+  const peers = new Peers({ chain: ours, queue: { pick: () => [], all: () => [] }, submit() {}, port: 4200, log: () => {} });
   const headers = Buffer.concat(theirs.best.slice(1).map(entry => Buffer.from(entry.header))), none = Buffer.alloc(0);
   const peer = { socket: socket('203.0.113.8'), ready: true, level: 3, work: theirs.tip.work, sync: null, heard: Date.now() };
   peers.connections.add(peer);

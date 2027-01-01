@@ -7,7 +7,7 @@ import { Peers, TYPES } from '../peers.js';
 import { newChain } from './helpers.js';
 
 const socket = () => ({ destroyed: false, writes: [], writableLength: 0, destroy() { this.destroyed = true; }, write(bytes) { this.writes.push(bytes); } });
-const peersFor = (options = {}) => new Peers({ chain: newChain(), queue: { pick: () => [] }, submit() {}, port: 0, log: () => {}, ...options });
+const peersFor = (options = {}) => new Peers({ chain: newChain(), queue: { pick: () => [], all: () => [] }, submit() {}, port: 0, log: () => {}, ...options });
 const tail = Buffer.from('4e53540311223344', 'hex'); // another node's greeting tail, as anyone can copy it
 
 test('(1.2.3) a public node takes at most 20 new connections a minute from one home, 120 from the onion service', t => {
@@ -30,7 +30,7 @@ test('(1.2.3) a fresh node gets at most 256 KB of waiting payments at once, the 
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 });
   const waiting = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, bytes: new Uint8Array(100_000).fill(1) }));
   let told = 0;
-  const peers = peersFor({ queue: { pick: () => waiting }, onPeers: () => { told++; } });
+  const peers = peersFor({ queue: { all: () => waiting, get: () => true, room: 1e6 }, onPeers: () => { told++; } });
   peers.chain.alone = false; // caught up (from 1.2.4 a node that is still catching up passes nothing on)
   const fresh = () => {
     const peer = { socket: socket(), level: 0, work: 0n, ready: false };

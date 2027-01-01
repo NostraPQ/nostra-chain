@@ -177,7 +177,7 @@ test('(1.2.4) the link after a payment goes to the explorer of the payment\'s ow
     if (!NETWORKS[name]) continue; // the mainnet's start is set in the release's copy of rules.js
     const wallet = await setup(t, name);
     if (!wallet) return;
-    wallet.node.height = 6000;
+    wallet.node.height = 26000; // 1.2.8: above the wallet's new height anchor at block 25,640 (was 6000, above 5,820)
     const sent = await wallet.send(shop, '5');
     assert.equal(sent.explorer, `${host}/tx/${wallet.node.posted[0].id}`);
   }
@@ -313,6 +313,18 @@ test('(1.2.4) two sends at the same time: neither writes its older list over the
   assert.ok(list.some(p => p.id === added.id), 'the other send\'s payment is still in the list');
   assert.equal(list.length, 3);
   assert.equal(list[0].inBlock, 900, 'and what this send learned is written too');
+});
+
+test('(1.2.7) a list of sent payments that got damaged while the wallet asked is kept as it is, and nothing is sent', async t => {
+  const wallet = await setup(t);
+  if (!wallet) return;
+  const { node, send, journal } = wallet;
+  await send(shop, '5');
+  node.say = 'block';
+  node.asked = () => { writeFileSync(journal, '[{"id":"ab'); return null; };
+  await assert.rejects(send(other, '1'));
+  assert.equal(readFileSync(journal, 'utf8'), '[{"id":"ab', 'not written over');
+  assert.equal(node.posted.length, 1);
 });
 
 test('(1.2.5) a node on another computer that never answered is not believed when it says the payment arrived', async t => {

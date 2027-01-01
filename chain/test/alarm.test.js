@@ -161,19 +161,20 @@ test('a running node shows its chain changes in the API and in its log, and chec
 });
 
 test('checkpoint.js proposes a block only when two nodes agree on it and it is deep enough', async () => {
+  const ID = { x: 'a1'.repeat(32), y: 'b2'.repeat(32), z: 'c3'.repeat(32), other: 'd4'.repeat(32) };
   const node = (height, blocks) => ({ status: { genesis: 'g', network: 'nostra-test', height, synced: true }, blocks });
   const get = nodes => async address => {
     const [name, what, key] = address.split('/');
     if (what === 'status') return nodes[name].status;
     return nodes[name].blocks[key] ?? Promise.reject(new Error('404'));
   };
-  const a = node(1234, { 1130: { id: 'x', work: '777000' }, 1210: { id: 'y', work: '9' } });
-  const b = node(1236, { 1130: { id: 'x', work: '777000' }, 1210: { id: 'z', work: '9' } });
-  assert.deepEqual(await propose({ url: 'a', second: 'b', get: get({ a, b }) }), { network: 'nostra-test', height: 1130, id: 'x', work: '777000', tips: [1234, 1236] });
+  const a = node(1234, { 1130: { id: ID.x, work: '777000' }, 1210: { id: ID.y, work: '9' } });
+  const b = node(1236, { 1130: { id: ID.x, work: '777000' }, 1210: { id: ID.z, work: '9' } });
+  assert.deepEqual(await propose({ url: 'a', second: 'b', get: get({ a, b }) }), { network: 'nostra-test', height: 1130, id: ID.x, work: '777000', tips: [1234, 1236] });
   await assert.rejects(propose({ url: 'a', second: 'b', height: 1210, get: get({ a, b }) }), /not at least 30 blocks under both tips/);
   await assert.rejects(propose({ url: 'a', second: 'b', back: 10, get: get({ a, b }) }), /30 or more/);
   await assert.rejects(propose({ url: 'a', second: 'a', get: get({ a, b }) }), /two different nodes/);
-  const c = node(1236, { 1130: { id: 'other', work: '777000' } });
+  const c = node(1236, { 1130: { id: ID.other, work: '777000' } });
   await assert.rejects(propose({ url: 'a', second: 'c', get: get({ a, c }) }), /different blocks at height 1130\. Do not make a checkpoint/);
   const behind = { ...b, status: { ...b.status, synced: false } };
   await assert.rejects(propose({ url: 'a', second: 'behind', get: get({ a, behind }) }), /hasn't caught up/);
@@ -351,7 +352,7 @@ test('check.js run as a command pushes once for a node that is down, and once wh
   assert.match(fine.out, /^All fine: nostra-instant, block 3, 1 other node\.\n$/);
   assert.equal(got.length, 3);
   assert.equal(got[2].title, 'seed1: all fine again');
-  assert.match(got[2].body, /^All fine again: block 3, 1 other node\. It lasted \d+ minutes\.$/);
+  assert.match(got[2].body, /^All fine again: block 3, 1 other node\. It lasted \d+ minutes?\.$/);
   assert.equal((await command('--network', 'instant', '--api', '4387')).code, 0);
   assert.equal(got.length, 3);
   // Each network's own port is the default: the rehearsal's is 4260, where nothing runs here.

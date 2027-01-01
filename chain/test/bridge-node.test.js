@@ -305,3 +305,21 @@ test('N08 (1.2.0) a bridge that starts paused: no release goes in a block until 
   assert.equal(balance(chain, who('alice')), 500n * N, 'paid once, on the new branch');
   assert.equal(chain.bridge.claimed, 550n * N);
 });
+
+test('(1.2.7) a bridge item that fails the free checks costs no signature budget', async () => {
+  const chain = new Chain({ network: net, store: memoryStore() });
+  mineMany(chain, 3);
+  const queue = new Queue(chain);
+  let charged = 0;
+  const beforeCheck = () => { charged++; };
+  const early = await release(net, 5, two); // not the next lock
+  assert.throws(() => queue.add(early, { beforeCheck }), /next lock/);
+  assert.equal(charged, 0);
+  const good = await release(net, 0, two);
+  const none = () => { throw new Refused('Too many payments to check at the moment.'); };
+  assert.throws(() => queue.add(good, { beforeCheck: none }), /Too many/);
+  assert.equal(queue.bridgeItems.size, 0);
+  queue.add(good, { beforeCheck });
+  assert.equal(charged, 1);
+  assert.equal(queue.bridgeItems.size, 1);
+});

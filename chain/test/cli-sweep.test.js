@@ -70,7 +70,7 @@ async function world(t) {
       const reply = (code, body) => { r.writeHead(code, { 'content-type': 'application/json' }); r.end(JSON.stringify(body)); };
       const path = decodeURIComponent(q.url.replace(/^\/api\//, ''));
       if (q.method === 'POST') { let b = ''; q.on('data', d => { b += d; }).on('end', () => {
-        if (path === 'keys') { node.changes++; return reply(200, { id: 'cd'.repeat(32), generation: 1 }); }
+        if (path === 'keys') { node.changes++; node.changed = decodePayment(fromHex(JSON.parse(b).change), network).id; return reply(200, { id: node.lies ? 'cd'.repeat(32) : node.changed, generation: 1 }); }
         const p = decodePayment(fromHex(JSON.parse(b).payment), network);
         if (!node.payments.some(k => k.id === p.id)) node.payments.push(p);
         reply(200, { id: p.id });
@@ -217,7 +217,11 @@ test('situations: each command names the real cause', async t => {
   assert.match((await json(['wallet', 'new', '--name', 'third'])).address, /^0x[0-9a-f]{64}$/);
   assert.equal((await json(['wallet', 'export-backup', 'copy.json'])).file.endsWith('copy.json'), true);
   assert.equal((await json(['wallet', 'restore', '--name', 'fourth'], { env: { NOSTRA_PASSWORD: 'only for this test 123', NOSTRA_WORDS: entropyToPhrase(entropy(9)) } })).address, addressFor(entropy(9)));
-  assert.equal((await json(['wallet', 'change-keys', '--yes', ...node.on])).id, 'cd'.repeat(32));
+  assert.equal((await json(['wallet', 'change-keys', '--yes', ...node.on])).id, node.changed);
+  // (1.2.7) An answer about another key change is not a success: the id is this wallet's own.
+  node.lies = true;
+  const lied = await run(['wallet', 'change-keys', '--yes', ...node.on]);
+  assert.equal(lied.code, 1, lied.all); assert.match(lied.err, /wasn't about this key change.*wallet history/s);
   writeFileSync(join(cwd, 'busy'), '');
   refused(await run(['node', '--network', 'local', '--port', '29996', '--api', '29997', '--folder', join(cwd, 'busy')]), /Can't use .*busy .*--folder/);
 });

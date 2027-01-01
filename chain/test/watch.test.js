@@ -88,8 +88,8 @@ test('the live screen shows the mark, the stats, the miner and the newest blocks
   assert.equal(wantsScreen({ mine: ana.address }, { INVOCATION_ID: 'x' }, tty), true);
   assert.equal(wantsScreen({ mine: ana.address }, { INVOCATION_ID: 'x' }, { isTTY: false }), false);
   assert.equal(wantsScreen({ mine: ana.address }, { TERM: 'dumb' }, tty), false);
-  // A wrong port gets a plain message, not a crash.
-  assert.match(await screen(4399, '--frame', '80'), /No node answers at 127\.0\.0\.1:4399/);
+  // A wrong port gets a plain message, not a crash, and exit code 1 (1.2.7).
+  await assert.rejects(screen(4399, '--frame', '80'), error => error.code === 1 && /No node answers at 127\.0\.0\.1:4399/.test(error.stdout));
 });
 
 test('while a node catches up with its peers, the screen shows how far the sync has come', async t => {

@@ -558,13 +558,6 @@ test('breaking the order of a protected link gets a node dropped and banned', as
     hand.say(TYPES.identity, proveIdentity(hand.key, pair().dialler));
     return hand;
   });
-  // After the link is up, a message outside it.
-  await dropped(/unprotected message on a protected link/, async () => {
-    const hand = await (await byHand(4304)).link();
-    await hand.prove();
-    hand.send(TYPES.tip, fromNumber(0n, 32));
-    return hand;
-  });
   // A second proof, a sealed message inside a sealed one, and a type nobody knows.
   for (const [type, body] of [[TYPES.identity, Buffer.alloc(IDENTITY_SIZE)], [TYPES.sealed, Buffer.alloc(40)], [TYPES.linkOffer, Buffer.alloc(OFFER_SIZE)], [99, Buffer.alloc(1)]]) {
     await dropped(type === TYPES.identity ? /no place here/ : /too big or had an unknown type/, async () => {
@@ -580,6 +573,27 @@ test('breaking the order of a protected link gets a node dropped and banned', as
     hand.socket.write(Buffer.concat([Buffer.from([TYPES.sealed]), Buffer.from(fromNumber(node.peers.limits[TYPES.sealed] + 1, 4))]));
     return hand;
   });
+});
+
+// Anyone on the way between two nodes can change a byte: the connection ends, and the honest node behind it isn't banned (1.2.7).
+test('a message changed on the way ends the link without a ban', async t => {
+  const node = await starter(t)(4304, [], { banLoopback: true, ban: 60_000 });
+  const sealed = Buffer.from([TYPES.sealed]), long = Buffer.from(fromNumber(node.peers.limits[TYPES.sealed] + 1, 4));
+  for (const [words, act] of [
+    [/changed on the way, or came out of order/, hand => hand.send(TYPES.sealed, Buffer.alloc(80, 7))], // what is inside
+    [/unprotected message on a protected link/, hand => hand.send(TYPES.tip, fromNumber(0n, 32))], // its type
+    [/too big or had an unknown type/, hand => hand.socket.write(Buffer.concat([Buffer.from([99]), Buffer.from(fromNumber(80, 4))]))], // a type nobody knows
+    [/too big or had an unknown type/, hand => hand.socket.write(Buffer.concat([sealed, long]))], // its length
+  ]) {
+    node.lines.length = 0;
+    const hand = await (await byHand(4304)).link();
+    await hand.prove();
+    act(hand);
+    await isDropped(hand);
+    await until(said(node, words));
+    assert.equal(node.peers.banned('127.0.0.1'), false);
+    assert.ok(!node.lines.some(line => /Banned a node/.test(line)), String(words));
+  }
 });
 
 test('a node with protected links off treats their messages as unknown, as older versions do', async t => {
@@ -605,6 +619,6 @@ test('a link that never finishes is dropped, and never counts as a node', async 
   await isDropped(hand);
   assert.equal(node.peers.connections.size, 0);
   // A Peers made without a key gets one of its own.
-  const peers = new Peers({ chain: newChain(), queue: { pick: () => [] }, port: 4397 });
+  const peers = new Peers({ chain: newChain(), queue: { pick: () => [], all: () => [] }, port: 4397 });
   assert.match(peers.key.id, /^[0-9a-f]{64}$/);
 });

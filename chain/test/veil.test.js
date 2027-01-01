@@ -188,8 +188,11 @@ import { NETWORKS, TESTNET_ONION_SEEDS } from '../rules.js';
 test('(1.2.2) with --proxy and no --peer, nostra dials the onion seeds through the proxy, and only them', async t => {
   const root = mkdtempSync(join(import.meta.dirname, '.tmp-'));
   // A testnet "seed" on this computer: the proxy hands every request to it, so the onion name ends at a real node.
-  const seedPort = await freePort();
-  const seed = await startNode({ network: NETWORKS.testnet, folder: join(root, 'seed'), port: seedPort, open: true, log: () => {} });
+  let seedPort, seed; // a free port can be taken by another test before the seed listens: then another one
+  for (let tries = 0; !seed; tries++) {
+    seedPort = await freePort();
+    try { seed = await startNode({ network: NETWORKS.testnet, folder: join(root, `seed${tries}`), port: seedPort, open: true, log: () => {} }); } catch (error) { if (error.code !== 'EADDRINUSE' || tries >= 4) throw error; }
+  }
   const proxy = await fakeProxy({ target: seedPort });
   const port = await freePort(), api = await freePort();
   const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'start.js'), '--network', 'testnet', '--proxy', `socks5h://127.0.0.1:${proxy.port}`,

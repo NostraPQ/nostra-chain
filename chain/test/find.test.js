@@ -167,7 +167,7 @@ test('an address is only passed on by a node that reached it itself', async t =>
 });
 
 test('a node takes local addresses only from a local node, and its own address never', () => {
-  const peers = new Peers({ chain: newChain(), queue: { pick: () => [] }, port: 4304, find: true });
+  const peers = new Peers({ chain: newChain(), queue: { pick: () => [], all: () => [] }, port: 4304, find: true });
   const list = encodeNodes([{ host: '203.0.113.7', port: 4200 }, { host: '192.168.1.9', port: 4200 }, { host: '127.0.0.1', port: 4304 }, { host: '', port: 4200 }, { host: '2001:db8::1', port: 4200 }]);
   const far = { socket: { remoteAddress: '198.51.100.20' } };
   peers.takeNodes(far, Buffer.from(list));
@@ -193,7 +193,7 @@ test('a node takes local addresses only from a local node, and its own address n
   peers.takeNodes({ socket: { remoteAddress: '198.51.100.99' } }, many(250));
   assert.ok(peers.book.get('203.0.113.99:4200').good > 0);
   // A node that doesn't look for nodes takes none, but still refuses a list that is not one.
-  const still = new Peers({ chain: newChain(), queue: { pick: () => [] }, port: 4304 });
+  const still = new Peers({ chain: newChain(), queue: { pick: () => [], all: () => [] }, port: 4304 });
   still.takeNodes(far, Buffer.from(list));
   assert.equal(still.book.size, 0);
   assert.throws(() => still.takeNodes(far, Buffer.from([200, 1, 2])), /wrong size/);
@@ -229,10 +229,10 @@ test('a file of addresses that can not be read, or is old, is left aside', async
   await first.close();
   const now = Date.now();
   writeFileSync(join(folder, 'peers.json'), JSON.stringify({ version: 1, nodes: [{ at: '203.0.113.7:4200', good: now - 1000 }, { at: '203.0.113.8:4200', good: now - 20 * 24 * 60 * 60_000 }, { at: 'seed.example.org:4200', good: now }, { at: '203.0.113.9:4200', good: now + 60_000 }, { at: 'nonsense', good: now }] }));
-  const peers = new Peers({ chain: newChain(), queue: { pick: () => [] }, port: 4304, find: true, file: join(folder, 'peers.json') });
+  const peers = new Peers({ chain: newChain(), queue: { pick: () => [], all: () => [] }, port: 4304, find: true, file: join(folder, 'peers.json') });
   assert.deepEqual([...peers.book.keys()], ['203.0.113.7:4200']); // "nonsense" ended the reading: what came before is kept
   writeFileSync(join(folder, 'peers.json'), 'not json');
-  assert.equal(new Peers({ chain: newChain(), queue: { pick: () => [] }, port: 4304, find: true, file: join(folder, 'peers.json') }).book.size, 0);
+  assert.equal(new Peers({ chain: newChain(), queue: { pick: () => [], all: () => [] }, port: 4304, find: true, file: join(folder, 'peers.json') }).book.size, 0);
 });
 
 test('a node keeps one connection to a seed it also reached through its book, so it takes one of the seed\'s places', async t => {
@@ -273,7 +273,7 @@ test('a node that is sent a full 4 MB block and reads slowly is not dropped', as
     rmSync(root, { recursive: true, force: true });
   });
   assert.equal(node.peers.maxUnsent, 6_000_000);
-  assert.equal(new Peers({ chain: newChain(), queue: { pick: () => [] }, port: 4398 }).maxUnsent, 4_000_000); // the testnet's 1 MB blocks: as before
+  assert.equal(new Peers({ chain: newChain(), queue: { pick: () => [], all: () => [] }, port: 4398 }).maxUnsent, 4_000_000); // the testnet's 1 MB blocks: as before
   mineMany(node.chain, 4);
   // The node hands out whatever its store holds, so for this test every block it reads is a full one.
   const full = Buffer.alloc(4_000_000, 7);

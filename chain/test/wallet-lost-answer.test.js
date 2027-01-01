@@ -79,7 +79,7 @@ test('the connection breaks after the node took the payment: the wallet says it 
   node.answer = () => 'cut';
   const first = await send(shop, '5');
   assert.equal(first.code, 1);
-  assert.match(said(first).error, /didn't answer, so this payment may have been sent\. Don't make a new one for it: send the same one again, .*resend [0-9a-f]{10} --network instant --api \d+\.$/);
+  assert.match(said(first).error, /didn't answer, so this payment may have been sent\. Don't make a new one for it: send the same one again, .*resend [0-9a-f]{10} --wallet main --network instant --api \d+\.$/);
   assert.equal(said(first).id, node.taken[0].id, 'a script gets the id');
   node.answer = () => 'yes';
   for (const mined of [0, 1]) { // still waiting at the node, and later in a block

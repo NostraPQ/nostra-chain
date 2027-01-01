@@ -30,7 +30,7 @@ test('the odds: the numbers behind the words, and nothing without a speed or a d
   for (const bad of [{ speed: 0, difficulty: 1 }, { speed: 5, difficulty: 0 }, { speed: NaN, difficulty: 1 }]) assert.equal(oddsOf({ ...bad, reward }), null);
   assert.equal(oddsWords(null), null);
   assert.deepEqual(words(1, 2_000_000_000), { wait: '23,148.1 days', chance: 'under 1%', coins: '0.00385' });
-  assert.deepEqual(words(1_000_000, 1_000_000), { wait: '1 minute', chance: 'over 99%', coins: '7,710,000' });
+  assert.deepEqual(words(1_000_000, 1_000_000), { wait: '1 second', chance: 'over 99%', coins: '7,710,000' });
   assert.equal(words(86_400, 86_400 * 86_400).wait, '1.0 day');
 });
 

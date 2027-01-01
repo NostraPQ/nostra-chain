@@ -158,10 +158,15 @@ test('(1.2.4) bridge items are charged', async t => {
   const { release, entry, testBridge, testNetwork, stopSigning } = await import('./bridge-kit.js');
   t.after(stopSigning);
   const net = testNetwork(testBridge({ from: 3, wait: 3 }));
-  const base = await release(net, 0, [entry('alice', 5n)]);
+  // An amount inside the limits: one outside is refused by the free checks and costs no budget (1.2.7).
+  const base = await release(net, 0, [entry('alice', 1000n * 10n ** 8n)]);
+  // Damaged in the first signer's signature: refused at the first check, which keeps this quick.
   const r = await budgetRun(t, { network: net, path: 'bridge',
     extra: node => mineMany(node.chain, 3),
-    bodies: () => Array.from({ length: 42 }, (_, n) => JSON.stringify({ item: flip(base, n) })) });
+    bodies: () => {
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); // the budget's second stands still, however busy this computer is
+      return Array.from({ length: 42 }, (_, n) => JSON.stringify({ item: flip(base, base.length - 201 - n) }));
+    } });
   assert.equal(r.codes.includes(503), false, r.codes.join(' '));
   assert.equal(r.own, 400);
   assert.equal(r.over, 503);
